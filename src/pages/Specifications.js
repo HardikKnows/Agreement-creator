@@ -65,6 +65,29 @@ function Specifications({ formData, setFormData }) {
         ["Height", "parapetHeight"],
         ["Mortar Ratio", "parapetMortar"],
       ])}
+
+      {group("Plaster Work", [
+        ["Plaster Ratio", "plasterRatio"],
+      ])}
+
+      {group("Below Tie Beam (Brick Work)", [
+        ["Wall Thickness", "belowTieBeamWallThickness"],
+        ["Mortar Ratio", "belowTieBeamMortar"],
+      ])}
+
+      {group("Above Tie Beam (Brick Work)", [
+        ["Outer Wall Thickness", "outerWallThickness"],
+        ["Inner Wall Thickness", "innerWallThickness"],
+        ["Mortar Ratio", "aboveTieBeamMortar"],
+      ])}
+
+      {group("Mumty", [
+        ["Mumty Notes", "mumtyNotes"],
+      ])}
+
+      {group("RCC Circular Septic Tank", [
+        ["Tank Notes", "septicTankNotes"],
+      ])}
     </div>
   );
 }

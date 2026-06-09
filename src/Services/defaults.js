@@ -152,6 +152,46 @@ export const SPEC_STATIC = {
     "BRICK WORK (RAT-TRAP BOND): Below tie beam - 9 inch wall, mortar 1:5. Above tie beam - 4 inch outer & inner walls, mortar 1:4.",
 };
 
+// ---- Page 1: Work type checkboxes ----
+export const WORK_TYPES = [
+  "New Construction",
+  "Renovation",
+  "Plan & Designing",
+  "Interior",
+  "Supervision & Consultation",
+];
+
+// ---- Page 5: Plot facing (all directions) ----
+export const PLOT_FACING_OPTIONS = [
+  "North",
+  "South",
+  "East",
+  "West",
+  "North East",
+  "North West",
+  "South East",
+  "South West",
+];
+
+// ---- Attachment "Append After Page" dropdown ----
+// value === "end" appends at the very end; numbers insert after that
+// generated page index.
+export const ATTACHMENT_AFTER_OPTIONS = [
+  { value: "end", label: "End of Agreement" },
+  { value: 1, label: "After Page 1" },
+  { value: 5, label: "After Page 5" },
+  { value: 6, label: "After Page 6" },
+  { value: 7, label: "After Page 7" },
+  { value: 8, label: "After Page 8" },
+  { value: 9, label: "After Page 9" },
+  { value: 10, label: "After Page 10" },
+  { value: 11, label: "After Page 11" },
+  { value: 12, label: "After Page 12" },
+  { value: 13, label: "After Page 13" },
+];
+
+export const COMPANY_CONTACT = "www.brickmason.in   |   +91 8400400048";
+
 // Helpers --------------------------------------------------------------
 
 export function computeAmount(row) {
