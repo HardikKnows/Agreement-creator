@@ -542,42 +542,61 @@ function renderAgreement(b, d) {
   b.keyVal("Mortar Ratio", d.slabMortar);
   b.gap(4);
 
-  b.subTitle("PARAPET WALL");
-  b.keyVal("Height", d.parapetHeight);
-  b.keyVal("Mortar Ratio", d.parapetMortar);
-  b.gap(6);
+  if (d.specificationChecks?.["Parapet Wall"] ?? true) {
+    b.subTitle("PARAPET WALL");
+    b.keyVal("Height", d.parapetHeight);
+    b.keyVal("Mortar Ratio", d.parapetMortar);
+    b.gap(6);
+  }
 
-  b.subTitle("PLASTER WORK");
-  b.keyVal("Ratio", d.plasterRatio || "1:5 (1 Cement : 5 Coarse Sand)");
-  b.gap(6);
+  if (d.specificationChecks?.["Plaster Work"] ?? true) {
+    b.subTitle("PLASTER WORK");
+    b.keyVal("Ratio", d.plasterRatio || "1:5 (1 Cement : 5 Coarse Sand)");
+    b.gap(6);
+  }
 
-  b.subTitle("BELOW THE TIE BEAM (BRICK WORK WITH RAT-TRAP BOND)");
-  b.keyVal("Wall", d.belowTieBeamWallThickness || "9 inches");
-  b.keyVal("Mortar", d.belowTieBeamMortar || "1:5 (1 Cement : 5 Coarse Sand)");
-  b.gap(6);
+  if (d.specificationChecks?.["Below the Tie Beam (Brick Work with Rat-Trap Bond)"] ?? true) {
+    b.subTitle("BELOW THE TIE BEAM (BRICK WORK WITH RAT-TRAP BOND)");
+    b.keyVal("Wall", d.belowTieBeamWallThickness || "9 inches");
+    b.keyVal("Mortar", d.belowTieBeamMortar || "1:5 (1 Cement : 5 Coarse Sand)");
+    b.gap(6);
+  }
 
-  b.subTitle("ABOVE THE TIE BEAM (BRICK WORK RAT-TRAP BOND)");
-  b.keyVal("Outer Wall", d.outerWallThickness || "4 inches");
-  b.keyVal("Inner Wall", d.innerWallThickness || "4 inches");
-  b.keyVal("Mortar", d.aboveTieBeamMortar || "1:4 (1 Cement : 4 Coarse Sand)");
-  b.gap(6);
+  if (d.specificationChecks?.["Above the Tie Beam (Brick Work Rat-Trap Bond)"] ?? true) {
+    b.subTitle("ABOVE THE TIE BEAM (BRICK WORK RAT-TRAP BOND)");
+    b.keyVal("Outer Wall", d.outerWallThickness || "4 inches");
+    b.keyVal("Inner Wall", d.innerWallThickness || "4 inches");
+    b.keyVal("Mortar", d.aboveTieBeamMortar || "1:4 (1 Cement : 4 Coarse Sand)");
+    b.gap(6);
+  }
 
-  b.subTitle("MUMTY");
-  b.text(
-    d.mumtyNotes || SPEC_STATIC.mumti,
-    { gap: 5 }
-  );
-  b.gap(6);
+  if (d.specificationChecks?.["Mumty"] ?? true) {
+    b.subTitle("MUMTY");
+    b.text(d.mumtyNotes || SPEC_STATIC.mumti, { gap: 5 });
+    b.gap(6);
+  }
 
-  b.subTitle("RCC CIRCULAR SEPTIC TANK");
-  b.text(
-    d.septicTankNotes || SPEC_STATIC.septic,
-    { gap: 5 }
-  );
-  b.gap(6);
+  if (d.specificationChecks?.["RCC Circular Septic Tank"] ?? true) {
+    b.subTitle("RCC CIRCULAR SEPTIC TANK");
+    b.text(d.septicTankNotes || SPEC_STATIC.septic, { gap: 5 });
+    b.gap(6);
+  }
 
-  b.subTitle("RAT-TRAP BOND DETAILS");
-  b.text(SPEC_STATIC.ratTrap, { gap: 5 });
+  if (d.specificationChecks?.["Rat-Trap Bond Details"] ?? true) {
+    b.subTitle("RAT-TRAP BOND DETAILS");
+    b.text(SPEC_STATIC.ratTrap, { gap: 5 });
+  }
+
+  (d.customSpecifications || []).forEach((item) => {
+    const enabled = d.customSpecificationChecks?.[item.id] ?? true;
+    if (!enabled) return;
+    b.subTitle(String(item.title || "CUSTOM SPECIFICATION").toUpperCase());
+    const note = d[`customSpecNote_${item.id}`];
+    if (note && note.trim()) {
+      b.text(note, { gap: 5 });
+    }
+    b.gap(6);
+  });
 
   // PAGE 5 — Exclusions / Inclusions
   b.newPage();

@@ -1,6 +1,6 @@
 // src/pages/Specifications.js
 // Page 7-8: every numeric specification is editable, seeded with PDF defaults.
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Field, grid2, labelStyle } from "../components/fields";
 import { SPEC_DEFAULTS } from "../Services/defaults";
 
@@ -18,16 +18,77 @@ function Specifications({ formData, setFormData }) {
     setFormData((prev) => ({ ...prev, [name]: value }));
   };
 
-  const group = (title, fields) => (
-    <div style={{ marginBottom: "18px" }}>
-      <label style={{ ...labelStyle, color: "#2a8c80", fontSize: "14px" }}>{title}</label>
-      <div style={grid2}>
-        {fields.map(([label, name]) => (
-          <Field key={name} label={label} name={name} formData={formData} onChange={handleChange} />
-        ))}
+  const toggleSpec = (key) => {
+    setFormData((prev) => ({
+      ...prev,
+      specificationChecks: {
+        ...(prev.specificationChecks || {}),
+        [key]: !(prev.specificationChecks || {})[key],
+      },
+    }));
+  };
+
+  const toggleCustomSpec = (id) => {
+    setFormData((prev) => ({
+      ...prev,
+      customSpecificationChecks: {
+        ...(prev.customSpecificationChecks || {}),
+        [id]: !((prev.customSpecificationChecks || {})[id] ?? true),
+      },
+    }));
+  };
+
+  const [customSpecTitle, setCustomSpecTitle] = useState("");
+
+  const addCustomSpec = () => {
+    if (!customSpecTitle.trim()) return;
+
+    setFormData((prev) => ({
+      ...prev,
+      customSpecifications: [
+        ...(prev.customSpecifications || []),
+        {
+          id: Date.now(),
+          title: customSpecTitle,
+        },
+      ],
+    }));
+
+    setCustomSpecTitle("");
+  };
+
+  const group = (title, fields, key = title) => {
+    const enabled = formData.specificationChecks?.[key] ?? true;
+
+    return (
+      <div style={{ marginBottom: "18px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "8px" }}>
+          <input
+            type="checkbox"
+            checked={enabled}
+            onChange={() => toggleSpec(key)}
+          />
+          <label style={{ ...labelStyle, color: "#2a8c80", fontSize: "14px" }}>
+            {title}
+          </label>
+        </div>
+
+        {enabled && (
+          <div style={grid2}>
+            {fields.map(([label, name]) => (
+              <Field
+                key={name}
+                label={label}
+                name={name}
+                formData={formData}
+                onChange={handleChange}
+              />
+            ))}
+          </div>
+        )}
       </div>
-    </div>
-  );
+    );
+  };
 
   return (
     <div>
@@ -88,6 +149,67 @@ function Specifications({ formData, setFormData }) {
       {group("RCC Circular Septic Tank", [
         ["Tank Notes", "septicTankNotes"],
       ])}
+
+      <div style={{ marginTop: "24px" }}>
+        <label style={{ ...labelStyle, color: "#2a8c80" }}>
+          Add Custom Specification Section
+        </label>
+
+        <div style={{ display: "flex", gap: "10px", marginTop: "8px" }}>
+          <input
+            type="text"
+            value={customSpecTitle}
+            onChange={(e) => setCustomSpecTitle(e.target.value)}
+            placeholder="e.g. Rain Water Harvesting"
+            style={{ flex: 1, padding: "10px" }}
+          />
+
+          <button
+            type="button"
+            onClick={addCustomSpec}
+            style={{
+              padding: "10px 16px",
+              background: "#2a8c80",
+              color: "white",
+              border: "none",
+              borderRadius: "6px",
+              cursor: "pointer",
+            }}
+          >
+            Add More
+          </button>
+        </div>
+
+        {(formData.customSpecifications || []).map((item) => (
+          <div key={item.id} style={{ marginTop: "16px" }}>
+            <div>
+              <input
+                type="checkbox"
+                checked={formData.customSpecificationChecks?.[item.id] ?? true}
+                onChange={() => toggleCustomSpec(item.id)}
+              /> {item.title}
+            </div>
+
+            {(formData.customSpecificationChecks?.[item.id] ?? true) && (
+              <textarea
+                name={`customSpecNote_${item.id}`}
+                value={formData[`customSpecNote_${item.id}`] || ""}
+                onChange={handleChange}
+                placeholder={`Notes for ${item.title}`}
+                rows={3}
+                style={{
+                  width: "100%",
+                  padding: "10px",
+                  borderRadius: "6px",
+                  border: "1px solid #d1d5db",
+                  marginTop: "8px",
+                  resize: "vertical",
+                }}
+              />
+            )}
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
