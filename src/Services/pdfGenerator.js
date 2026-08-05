@@ -1,16 +1,26 @@
 // src/Services/pdfGenerator.js
-// Builds the BrickMason agreement with pdf-lib:
-//   page 1  -> Registration page (laid out like the original form)
-//   pages 2+ -> Terms / Scope / Specs / Inclusions / Consents / Payment / Milestones
-// Then merges user-uploaded PDFs at chosen positions. Header/footer + "Page X of Y"
-// are stamped on agreement pages only (never on external PDFs).
-import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
+// Builds the agreement with pdf-lib:
+//   page 1   -> Registration form
+//   pages 2+ -> Terms / Scope / Specification / Inclusions / Consents / Payment
+//   last     -> the single signature page
+// Uploaded drawings (PDF or image) are placed on full agreement pages with the
+// same header, footer and margins, and the whole document is numbered
+// continuously at the very end.
+//
+// LEGAL RULE ENFORCED HERE: this file never supplies a construction value.
+// Every specification, dimension, ratio, material, bond/method and figure is
+// read from formData; blank input means the row - and, if the whole section is
+// blank, the section itself - is omitted. The only text printed without user
+// input is company identity and contractual boilerplate.
+//
+// WHITE LABEL: all colours, names and marks come from BRAND in defaults.js.
+import { PDFDocument, StandardFonts, rgb, degrees } from "pdf-lib";
 import {
+  BRAND,
   CONTRACTOR,
-  COMPANY_CONTACT,
+  AGREEMENT_TITLE,
   WORK_TYPES,
-  SCOPE_STATIC_LINES,
-  SPEC_STATIC,
+  SPEC_SECTIONS,
   EXCLUSIONS,
   INCLUSIONS,
   CLIENT_CONSENT,
@@ -18,25 +28,54 @@ import {
   CONTRACTOR_CONSENT_INTRO,
   PAYMENT_NOTES,
   PAYMENT_NOTE_FOOTER,
+  SIGNATURE_ACKNOWLEDGEMENT,
   computeAmount,
   computeGrandTotal,
+  scopeTableRows,
+  value as val,
 } from "./defaults";
 
+// ---- Page geometry -----------------------------------------------------
 const A4 = [595.28, 841.89];
 const MARGIN = 50;
 const HEADER_H = 115;
 const FOOTER_H = 40;
-const BOTTOM_LIMIT = 140; // keep content clear of the footer band
+const BOTTOM_LIMIT = 72; // lowest usable baseline (clear of the footer band)
+const CONTENT_TOP = A4[1] - HEADER_H - 30;
+const CONTENT_W = A4[0] - MARGIN * 2;
+const USABLE_H = CONTENT_TOP - BOTTOM_LIMIT;
 
-const TEAL = rgb(0.165, 0.55, 0.502);
-const TEAL_SOFT = rgb(0.9, 0.95, 0.94);
-const NAVY = rgb(0.07, 0.1, 0.17);
-const DARK = rgb(0.1, 0.12, 0.15);
-const GREY = rgb(0.42, 0.45, 0.5);
-const RED = rgb(0.86, 0.15, 0.15);
-const ORANGE = rgb(0.92, 0.33, 0.16);
-const LINE = rgb(0.6, 0.6, 0.6);
-const WHITE = rgb(1, 1, 1);
+// ---- Specification layout ----------------------------------------------
+const SPEC_LABEL_X = MARGIN + 8;
+const SPEC_VALUE_X = MARGIN + 190;
+const SPEC_LABEL_W = SPEC_VALUE_X - SPEC_LABEL_X - 12;
+const SPEC_VALUE_W = A4[0] - MARGIN - SPEC_VALUE_X;
+const SPEC_SIZE = 10.5;
+const SPEC_LINE = 13.5;
+const SPEC_ROW_PAD = 7;
+const SPEC_HEAD_H = 28;
+const SPEC_GROUP_H = 26;
+
+// ---- Brand colours ------------------------------------------------------
+function hex(value) {
+  const h = String(value).replace("#", "");
+  const n = parseInt(h.length === 3 ? h.split("").map((c) => c + c).join("") : h, 16);
+  return rgb(((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255);
+}
+
+const C = {
+  primary: hex(BRAND.colors.primary),
+  ink: hex(BRAND.colors.ink),
+  body: hex(BRAND.colors.body),
+  muted: hex(BRAND.colors.muted),
+  rule: hex(BRAND.colors.rule),
+  rowRule: hex(BRAND.colors.rowRule),
+  tint: hex(BRAND.colors.tint),
+  accent: hex(BRAND.colors.accent),
+  danger: hex(BRAND.colors.danger),
+  footerText: hex(BRAND.colors.footerText),
+  white: rgb(1, 1, 1),
+};
 
 // WinAnsi-safe text (rupee sign & smart punctuation are not all encodable).
 function safe(str) {
@@ -51,188 +90,184 @@ function inr(num) {
   return "Rs. " + (Number(num) || 0).toLocaleString("en-IN");
 }
 
-function formatDate(value) {
-  if (!value) return "____________";
+// dd-mm-yyyy for display; empty input yields `blank` so callers can omit a row.
+function formatDate(value, blank = "____________") {
+  if (!val(value)) return blank;
   const parts = String(value).split("-");
   if (parts.length === 3) return `${parts[2]}-${parts[1]}-${parts[0]}`;
-  return value;
+  return String(value);
 }
 
-// Brand mark: stacked offset bars (echoes the BrickMason logo) on a white tile.
-function drawLogo(page, x, yBottom) {
-  page.drawRectangle({ x, y: yBottom, width: 34, height: 34, color: WHITE });
-  const barW = 18, barH = 5, gap = 3.5;
+function fitSize(font, text, maxWidth, size, min = 5.5) {
+  let s = size;
+  while (s > min && font.widthOfTextAtSize(safe(text), s) > maxWidth) s -= 0.25;
+  return s;
+}
+
+function ellipsize(font, text, size, maxWidth) {
+  let t = safe(text);
+  if (font.widthOfTextAtSize(t, size) <= maxWidth) return t;
+  while (t.length > 1 && font.widthOfTextAtSize(t + "...", size) > maxWidth) t = t.slice(0, -1);
+  return t + "...";
+}
+
+// Vector fallback brand mark: stacked offset bars.
+function drawLogoMark(page, x, yBottom, h) {
+  const barH = h * 0.22;
+  const gap = h * 0.17;
+  const barW = h * 0.85;
   for (let i = 0; i < 3; i++) {
     page.drawRectangle({
-      x: x + 6 + (i % 2 === 0 ? 0 : 4),
-      y: yBottom + 7 + i * (barH + gap),
+      x: x + (i % 2 === 0 ? 0 : barW * 0.16),
+      y: yBottom + i * (barH + gap),
       width: barW,
       height: barH,
-      color: ORANGE,
+      color: C.accent,
     });
   }
+  return barW * 1.16;
 }
 
 function drawCheckbox(page, x, y, size, checked) {
-  page.drawRectangle({ x, y, width: size, height: size, borderColor: DARK, borderWidth: 1, color: checked ? TEAL : WHITE });
+  page.drawRectangle({ x, y, width: size, height: size, borderColor: C.ink, borderWidth: 0.9, color: checked ? C.primary : C.white });
   if (checked) {
-    page.drawLine({ start: { x: x + 2.5, y: y + size * 0.5 }, end: { x: x + size * 0.42, y: y + 2.5 }, thickness: 1.4, color: WHITE });
-    page.drawLine({ start: { x: x + size * 0.42, y: y + 2.5 }, end: { x: x + size - 2, y: y + size - 2.5 }, thickness: 1.4, color: WHITE });
+    page.drawLine({ start: { x: x + 2.5, y: y + size * 0.5 }, end: { x: x + size * 0.42, y: y + 2.5 }, thickness: 1.4, color: C.white });
+    page.drawLine({ start: { x: x + size * 0.42, y: y + 2.5 }, end: { x: x + size - 2, y: y + size - 2.5 }, thickness: 1.4, color: C.white });
   }
 }
 
 class Builder {
-  constructor(doc, fonts) {
+  constructor(doc, fonts, meta = {}) {
     this.doc = doc;
     this.font = fonts.regular;
     this.bold = fonts.bold;
-    this.logo = fonts.logo || null; // embedded PNG (or null -> vector fallback)
-    this.contentWidth = A4[0] - MARGIN * 2;
+    this.logo = fonts.logo || null;
+    this.meta = meta; // project name, agreement no., date
+    this.contentWidth = CONTENT_W;
     this.page = null;
     this.y = 0;
   }
-  checkboxBullet(str, color = DARK) {
-    const size = 13.5;
-    const lines = this.wrap(str, this.font, size, this.contentWidth - 24);
-    lines.forEach((ln, i) => {
-      this.ensure(size + 8);
-      if (i === 0) {
-        drawCheckbox(this.page, MARGIN + 2, this.y + 1, 12, false);
-      }
-      this.page.drawText(ln, {
-        x: MARGIN + 20,
-        y: this.y,
-        size,
-        font: this.font,
-        color,
-      });
-      this.y -= size + 8;
-    });
-    this.y -= 3;
-  }
 
-  newPage(showSignature = true) {
+  newPage() {
     this.page = this.doc.addPage(A4);
-    this.drawChrome(this.page, showSignature);
-    this.y = A4[1] - HEADER_H - 30;
+    this.drawHeader(this.page);
+    this.drawFooter(this.page);
+    this.y = CONTENT_TOP;
+    return this.page;
   }
 
-  // Clean white header: BrickMason logo top-left, brand text, teal accent block
-  // on the right + teal bottom rule. Footer band + contact. Page number is
-  // stamped later (once the total page count is known).
-  drawChrome(page, showSignature = true) {
+  // ---- Header ----------------------------------------------------------
+  // Identical on every page. Left: brand mark, company name, tagline, then the
+  // document title and project. Right: a long brand-coloured band bleeding off
+  // the page edge with two overlapping translucent triangles breaking across
+  // it - an architectural motif rather than a solid block. Pure vector shapes
+  // and flat fills only, so it prints sharp and reads in black & white.
+  drawHeader(page) {
     const top = A4[1];
-    // Teal accent block on the far right (echoes the original header).
+    const rightEdge = A4[0] - MARGIN;
+    const meta = this.meta || {};
+
+    // --- right-hand architectural element ---
+    const bandTop = top - 26;
+    const bandBottom = top - 62;
+    const bandLeft = A4[0] - 250;
     page.drawRectangle({
-      x: A4[0] - 140,
-      y: top - HEADER_H,
-      width: 140,
-      height: HEADER_H,
-      color: TEAL,
+      x: bandLeft,
+      y: bandBottom,
+      width: A4[0] - bandLeft,
+      height: bandTop - bandBottom,
+      color: C.primary,
     });
-    page.drawRectangle({
-      x: A4[0] - 100,
-      y: top - HEADER_H + 15,
-      width: 60,
-      height: 60,
-      color: rgb(0.9, 1, 0.98),
-      opacity: 0.3,
-    });
-    page.drawRectangle({
-      x: A4[0] - 70,
-      y: top - HEADER_H + 30,
-      width: 50,
-      height: 50,
-      color: rgb(0.9, 1, 0.98),
-      opacity: 0.25,
-    });
-    // Logo top-left (embedded image if available, else vector mark).
-    let textX = MARGIN + 44;
+
+    // Two inverted triangles overlapping the left end of the band and rising
+    // above it. Flat fills at low opacity - no gradients.
+    const triangle = (cx, halfW, yTop, yTip, opacity) =>
+      page.drawSvgPath(`M 0 0 L ${halfW * 2} 0 L ${halfW} ${yTop - yTip} Z`, {
+        x: cx - halfW,
+        y: yTop,
+        color: C.ink,
+        opacity,
+        borderWidth: 0,
+      });
+    triangle(bandLeft + 14, 31, top - 8, top - 68, 0.28);
+    triangle(bandLeft + 52, 23, top - 14, top - 62, 0.42);
+
+    // --- left brand block ---
+    let textX = MARGIN;
     if (this.logo) {
-      const h = 160;
-      const w = h * (this.logo.width / this.logo.height);
-      page.drawImage(this.logo, {
-        x: MARGIN - 60,
-        y: top - HEADER_H ,
-        width: w,
-        height: h,
-      });
-      textX = MARGIN + w - 70;
+      const aspect = this.logo.width / this.logo.height;
+      const w = Math.min(90, 24 * aspect);
+      const h = w / aspect;
+      page.drawImage(this.logo, { x: MARGIN, y: top - 20 - h, width: w, height: h });
+      textX = MARGIN + w + 14;
     } else {
-      drawLogo(page, MARGIN, top - HEADER_H + 13);
+      textX = MARGIN + drawLogoMark(page, MARGIN, top - 44, 24) + 14;
     }
-    page.drawText("BRICKMASON CONSTRUCTION", { x: textX, y: top - 28, size: 20, font: this.bold, color: NAVY });
-    page.drawText("BUILDING YOUR CITY, ONE AT A TIME", { x: textX, y: top - 52, size: 11, font: this.bold, color: TEAL });
-    // Teal bottom rule separating header from content.
-    page.drawRectangle({ x: 0, y: top - HEADER_H - 2, width: A4[0], height: 2, color: TEAL });
-    // Signature section above footer (appears on every agreement page)
-    if (showSignature) {
-      const sigY = FOOTER_H + 92;
 
-      page.drawText("Signature", {
+    const nameMaxW = bandLeft - 26 - textX;
+    const nameSize = fitSize(this.bold, BRAND.name, nameMaxW, 11.5);
+    page.drawText(safe(BRAND.name), { x: textX, y: top - 30, size: nameSize, font: this.bold, color: C.ink });
+    if (val(BRAND.tagline)) {
+      const tagSize = fitSize(this.bold, BRAND.tagline, nameMaxW, 6.5);
+      page.drawText(safe(BRAND.tagline), { x: textX, y: top - 41, size: tagSize, font: this.bold, color: C.primary });
+    }
+
+    // --- document title / project (left) and reference block (right) ---
+    const refLines = [];
+    if (val(meta.agreementNumber)) refLines.push(`AGREEMENT NO. ${val(meta.agreementNumber)}`);
+    if (val(meta.date)) refLines.push(`DATE: ${formatDate(meta.date, "")}`);
+
+    const titleMaxW = rightEdge - 200 - MARGIN;
+    page.drawText(safe(AGREEMENT_TITLE), {
+      x: MARGIN,
+      y: top - 82,
+      size: fitSize(this.bold, AGREEMENT_TITLE, titleMaxW, 10.5),
+      font: this.bold,
+      color: C.ink,
+    });
+    if (val(meta.projectName)) {
+      page.drawText(ellipsize(this.font, `PROJECT: ${val(meta.projectName)}`, 8, titleMaxW), {
         x: MARGIN,
-        y: sigY,
-        size: 11,
-        font: this.bold,
-        color: RED,
-      });
-
-      page.drawLine({
-        start: { x: MARGIN + 60, y: sigY + 5 },
-        end: { x: A4[0] - MARGIN, y: sigY + 5 },
-        thickness: 0.8,
-        color: LINE,
-      });
-
-      page.drawText(
-        "By signing below, I acknowledge that I have read, understood, and consent to the above checklist and the lawful procedure.",
-        {
-          x: MARGIN,
-          y: sigY - 20,
-          size: 9,
-          font: this.font,
-          color: DARK,
-          maxWidth: this.contentWidth,
-          lineHeight: 12,
-        }
-      );
-
-      page.drawText("Client's Signature:", {
-        x: MARGIN,
-        y: sigY - 55,
-        size: 10,
-        font: this.bold,
-        color: DARK,
-      });
-
-      page.drawText("Advisor's Signature:", {
-        x: A4[0] / 2 + 10,
-        y: sigY - 55,
-        size: 10,
-        font: this.bold,
-        color: DARK,
-      });
-
-      page.drawText("Date:", {
-        x: MARGIN,
-        y: sigY - 78,
-        size: 9,
+        y: top - 95,
+        size: 8,
         font: this.font,
-        color: DARK,
-      });
-
-      page.drawText("Date:", {
-        x: A4[0] / 2 + 10,
-        y: sigY - 78,
-        size: 9,
-        font: this.font,
-        color: DARK,
+        color: C.muted,
       });
     }
-    // Footer band + contact.
-    page.drawRectangle({ x: 0, y: 0, width: A4[0], height: FOOTER_H, color: NAVY });
-    page.drawText(safe(`BRICKMASON CONSTRUCTION   |   ${COMPANY_CONTACT}`), {
-      x: MARGIN, y: 14, size: 9, font: this.font, color: rgb(0.8, 0.84, 0.88),
+
+    let ry = top - 82;
+    refLines.forEach((line, i) => {
+      const size = i === 0 ? 8.5 : 8;
+      const font = i === 0 ? this.bold : this.font;
+      const txt = ellipsize(font, line, size, 200);
+      page.drawText(txt, {
+        x: rightEdge - font.widthOfTextAtSize(txt, size),
+        y: ry,
+        size,
+        font,
+        color: i === 0 ? C.ink : C.muted,
+      });
+      ry -= 13;
+    });
+
+    // --- base rule: full-bleed hairline + short weighted segment ---
+    const baseY = top - HEADER_H;
+    page.drawLine({ start: { x: 0, y: baseY }, end: { x: A4[0], y: baseY }, thickness: 0.6, color: C.rule });
+    page.drawRectangle({ x: 0, y: baseY - 2.4, width: 180, height: 2.4, color: C.primary });
+    page.drawRectangle({ x: 180, y: baseY - 2.4, width: 26, height: 2.4, color: C.ink });
+  }
+
+  // Footer band + company line. Drawn on agreement pages AND on pages holding
+  // uploaded drawings, so nothing looks detached. Page number is stamped last.
+  drawFooter(page) {
+    const { width } = page.getSize();
+    page.drawRectangle({ x: 0, y: 0, width, height: FOOTER_H, color: C.ink });
+    page.drawText(safe(`${CONTRACTOR.name}   |   ${BRAND.contact}`), {
+      x: MARGIN,
+      y: 14,
+      size: 8.5,
+      font: this.font,
+      color: C.footerText,
     });
   }
 
@@ -241,7 +276,7 @@ class Builder {
   }
 
   wrap(text, font, size, maxWidth) {
-    const words = safe(text).split(/\s+/);
+    const words = safe(text).split(/\s+/).filter(Boolean);
     const lines = [];
     let line = "";
     for (const w of words) {
@@ -254,68 +289,93 @@ class Builder {
       }
     }
     if (line) lines.push(line);
-    return lines;
+    return lines.length ? lines : [""];
   }
 
   text(str, opts = {}) {
-    const { size = 14, font = this.font, color = DARK, indent = 0, gap = 8 } = opts;
-    const maxWidth = this.contentWidth - indent;
-    const lines = this.wrap(str, font, size, maxWidth);
+    const { size = 11.5, font = this.font, color = C.body, indent = 0, gap = 8, lineGap = 5 } = opts;
+    const lines = this.wrap(str, font, size, this.contentWidth - indent);
     lines.forEach((ln) => {
-      this.ensure(size + 8);
-      this.page.drawText(ln, { x: MARGIN + indent, y: this.y, size, font, color });
-      this.y -= size + 8;
+      this.ensure(size + lineGap);
+      this.page.drawText(ln, { x: MARGIN + indent, y: this.y - size, size, font, color });
+      this.y -= size + lineGap;
     });
     this.y -= gap;
   }
 
+  // Page-level heading with a soft tinted band. Reserves room for the first
+  // lines of content so a title is never stranded at the foot of a page.
   sectionTitle(str) {
-    this.ensure(40);
-    // soft band behind the heading for a more finished look
-    this.page.drawRectangle({ x: MARGIN - 6, y: this.y - 6, width: this.contentWidth + 12, height: 26, color: TEAL_SOFT });
-    this.page.drawText(safe(str), { x: MARGIN, y: this.y, size: 19, font: this.bold, color: TEAL });
-    this.y -= 14;
-    this.page.drawLine({ start: { x: MARGIN, y: this.y }, end: { x: A4[0] - MARGIN, y: this.y }, thickness: 1.2, color: TEAL });
-    this.y -= 20;
+    this.ensure(46 + 42);
+    this.page.drawRectangle({ x: MARGIN - 8, y: this.y - 26, width: this.contentWidth + 16, height: 26, color: C.tint });
+    this.page.drawRectangle({ x: MARGIN - 8, y: this.y - 26, width: 3.5, height: 26, color: C.primary });
+    this.page.drawText(safe(str), { x: MARGIN + 2, y: this.y - 18.5, size: 14, font: this.bold, color: C.primary });
+    this.y -= 26 + 16;
   }
 
-  subTitle(str) {
-    this.ensure(22);
-    this.page.drawText(safe(str), { x: MARGIN, y: this.y, size: 15, font: this.bold, color: NAVY });
-    this.y -= 8;
-    this.page.drawLine({ start: { x: MARGIN, y: this.y }, end: { x: MARGIN + 120, y: this.y }, thickness: 0.6, color: rgb(0.8, 0.85, 0.84) });
-    this.y -= 12;
+  // Sub-heading. No divider rule - spacing carries the hierarchy.
+  subTitle(str, opts = {}) {
+    const { size = 11.5, gapAbove = 4, gapBelow = 10, color = C.ink } = opts;
+    this.ensure(size + gapAbove + gapBelow + 4);
+    this.y -= gapAbove;
+    this.page.drawText(safe(str), { x: MARGIN, y: this.y - size, size, font: this.bold, color });
+    this.y -= size + gapBelow;
   }
 
-  bullet(str, color = DARK) {
-    const size = 14;
-    const lines = this.wrap(str, this.font, size, this.contentWidth - 20);
+  bullet(str, opts = {}) {
+    const { size = 11, color = C.body, indent = 16 } = opts;
+    const lines = this.wrap(str, this.font, size, this.contentWidth - indent - 4);
     lines.forEach((ln, i) => {
-      this.ensure(size + 8);
+      this.ensure(size + 5);
       if (i === 0) {
-        this.page.drawCircle({ x: MARGIN + 4, y: this.y + 3.5, size: 2, color: TEAL });
+        this.page.drawCircle({ x: MARGIN + 5, y: this.y - size + 3.2, size: 1.9, color: C.primary });
       }
-      this.page.drawText(ln, { x: MARGIN + 16, y: this.y, size, font: this.font, color });
-      this.y -= size + 8;
+      this.page.drawText(ln, { x: MARGIN + indent, y: this.y - size, size, font: this.font, color });
+      this.y -= size + 5;
     });
-    this.y -= 3;
+    this.y -= 4;
   }
 
-  keyVal(label, value) {
-    const size = 13;
-    const labelText = safe(label) + ": ";
-    this.ensure(size + 5);
-    const labelWidth = this.bold.widthOfTextAtSize(labelText, size);
-    this.page.drawText(labelText, { x: MARGIN + 16, y: this.y, size, font: this.bold, color: DARK });
-    const valLines = this.wrap(value || "-", this.font, size, this.contentWidth - 16 - labelWidth);
-    valLines.forEach((ln, i) => {
-      if (i > 0) {
-        this.y -= size + 2;
-        this.ensure(size + 2);
-      }
-      this.page.drawText(ln, { x: MARGIN + 16 + labelWidth, y: this.y, size, font: this.font, color: DARK });
+  checkboxBullet(str, opts = {}) {
+    const { size = 11, color = C.body } = opts;
+    const lines = this.wrap(str, this.font, size, this.contentWidth - 24);
+    lines.forEach((ln, i) => {
+      this.ensure(size + 6);
+      if (i === 0) drawCheckbox(this.page, MARGIN + 1, this.y - size - 1, 10.5, false);
+      this.page.drawText(ln, { x: MARGIN + 19, y: this.y - size, size, font: this.font, color });
+      this.y -= size + 6;
     });
-    this.y -= size + 10;
+    this.y -= 4;
+  }
+
+  // Two-column "Label | Value" row used by Project Description and the
+  // specification sheet. Prints nothing when the value is blank.
+  specRow(label, value) {
+    const v = val(value);
+    if (!v) return;
+    const labelLines = this.wrap(label, this.bold, SPEC_SIZE, SPEC_LABEL_W);
+    const valueLines = this.wrap(v, this.font, SPEC_SIZE, SPEC_VALUE_W);
+    this.drawSpecRow(labelLines, valueLines);
+  }
+
+  drawSpecRow(labelLines, valueLines) {
+    const rows = Math.max(labelLines.length, valueLines.length);
+    const h = rows * SPEC_LINE + SPEC_ROW_PAD;
+    this.ensure(h);
+    const top = this.y;
+    labelLines.forEach((ln, i) =>
+      this.page.drawText(ln, { x: SPEC_LABEL_X, y: top - 10 - i * SPEC_LINE, size: SPEC_SIZE, font: this.bold, color: C.ink })
+    );
+    valueLines.forEach((ln, i) =>
+      this.page.drawText(ln, { x: SPEC_VALUE_X, y: top - 10 - i * SPEC_LINE, size: SPEC_SIZE, font: this.font, color: C.body })
+    );
+    this.y = top - h;
+    this.page.drawLine({
+      start: { x: MARGIN, y: this.y + 3 },
+      end: { x: A4[0] - MARGIN, y: this.y + 3 },
+      thickness: 0.5,
+      color: C.rowRule,
+    });
   }
 
   gap(h = 8) {
@@ -323,451 +383,635 @@ class Builder {
   }
 }
 
-// ---- Generic bordered table -------------------------------------------
+// ---- Tables ------------------------------------------------------------
+// Wrapping, bordered table. A row is never split across a page break, and the
+// header repeats when a long table continues onto the next page.
 
-function drawTable(b, columns, rows) {
-  const rowH = 22;
-  const drawRow = (cells, style = {}) => {
-    b.ensure(rowH + 2);
+function drawTable(b, columns, rows, opts = {}) {
+  const { size = 10, headerSize = 9.5, padX = 7, padY = 7, lineH = 12.5 } = opts;
+
+  const cellLines = (text, col, font, fontSize) =>
+    b.wrap(String(text ?? ""), font, fontSize, col.w - padX * 2);
+
+  const drawHeader = () => {
+    const heights = columns.map((c) => cellLines(c.label, c, b.bold, headerSize).length);
+    const h = Math.max(...heights) * lineH + padY * 2 - 2;
+    b.ensure(h);
     let x = MARGIN;
-    const yTop = b.y;
-    columns.forEach((c, i) => {
-      b.page.drawRectangle({
-        x, y: yTop - rowH, width: c.w, height: rowH,
-        borderColor: LINE, borderWidth: 0.8, color: style.fill,
+    const top = b.y;
+    columns.forEach((c) => {
+      b.page.drawRectangle({ x, y: top - h, width: c.w, height: h, color: C.tint, borderColor: C.rule, borderWidth: 0.6 });
+      cellLines(c.label, c, b.bold, headerSize).forEach((ln, i) => {
+        const tw = b.bold.widthOfTextAtSize(ln, headerSize);
+        let tx = x + padX;
+        if (c.align === "right") tx = x + c.w - padX - tw;
+        else if (c.align === "center") tx = x + (c.w - tw) / 2;
+        b.page.drawText(ln, { x: tx, y: top - padY - headerSize + 1 - i * lineH, size: headerSize, font: b.bold, color: C.ink });
       });
-      let txt = safe(String(cells[i] ?? ""));
-      const font = style.bold ? b.bold : b.font;
-      const size = style.bold ? 11 : 10.5;
-      if (font.widthOfTextAtSize(txt, size) > c.w - 8) {
-        while (font.widthOfTextAtSize(txt + "..", size) > c.w - 8 && txt.length > 1) txt = txt.slice(0, -1);
-        txt += "..";
-      }
-      let tx = x + 5;
-      const tw = font.widthOfTextAtSize(txt, size);
-      if (c.align === "right") tx = x + c.w - 5 - tw;
-      else if (c.align === "center") tx = x + (c.w - tw) / 2;
-      b.page.drawText(txt, { x: tx, y: yTop - 14.5, size, font, color: style.color || DARK });
       x += c.w;
     });
-    b.y -= rowH;
+    b.y = top - h;
   };
-  drawRow(columns.map((c) => c.label), { bold: true, fill: TEAL_SOFT });
-  rows.forEach((r) => drawRow(r.cells, { bold: r.bold, fill: r.fill }));
+
+  const drawRow = (row) => {
+    const font = row.bold ? b.bold : b.font;
+    const lines = columns.map((c, i) => cellLines(row.cells[i], c, font, size));
+    const h = Math.max(...lines.map((l) => l.length)) * lineH + padY * 2 - 4;
+    if (b.y - h < BOTTOM_LIMIT) {
+      b.newPage();
+      drawHeader();
+    }
+    const top = b.y;
+    let x = MARGIN;
+    columns.forEach((c, i) => {
+      b.page.drawRectangle({ x, y: top - h, width: c.w, height: h, color: row.fill, borderColor: C.rule, borderWidth: 0.6 });
+      lines[i].forEach((ln, li) => {
+        const tw = font.widthOfTextAtSize(ln, size);
+        let tx = x + padX;
+        if (c.align === "right") tx = x + c.w - padX - tw;
+        else if (c.align === "center") tx = x + (c.w - tw) / 2;
+        b.page.drawText(ln, { x: tx, y: top - padY - size + 1 - li * lineH, size, font, color: C.body });
+      });
+      x += c.w;
+    });
+    b.y = top - h;
+  };
+
+  drawHeader();
+  rows.forEach(drawRow);
 }
 
-// ---- Registration page (page 1) ---------------------------------------
+// ---- Specification sheet ------------------------------------------------
+// Rows a field list will actually print. Blank input => no row.
+function fieldRows(d, fields = []) {
+  const rows = [];
+  fields.forEach((field) => {
+    let v = "";
+    if (field.derive) v = val(field.derive(d));
+    else if (field.inputs) v = field.inputs.map((i) => val(d[i.name])).filter(Boolean).join(field.join || " x ");
+    else v = val(d[field.name]);
+    if (v) rows.push({ label: field.label, value: v });
+  });
+  return rows;
+}
 
+// Measure a whole section (heading + rows + sub-groups) so it can be kept
+// together on one page.
+function layoutSpecSection(b, title, rows, groups) {
+  const ops = [];
+  let height = 0;
+  const push = (op) => {
+    ops.push(op);
+    height += op.h;
+  };
+
+  push({ type: "heading", text: String(title).toUpperCase(), h: SPEC_HEAD_H });
+  const pushRows = (list) =>
+    list.forEach((r) => {
+      const labelLines = b.wrap(r.label, b.bold, SPEC_SIZE, SPEC_LABEL_W);
+      const valueLines = b.wrap(r.value, b.font, SPEC_SIZE, SPEC_VALUE_W);
+      const h = Math.max(labelLines.length, valueLines.length) * SPEC_LINE + SPEC_ROW_PAD;
+      push({ type: "row", labelLines, valueLines, h });
+    });
+
+  pushRows(rows);
+  (groups || []).forEach((g) => {
+    push({ type: "group", text: g.title, h: SPEC_GROUP_H });
+    pushRows(g.rows);
+  });
+  push({ type: "space", h: 12 });
+  return { ops, height };
+}
+
+function drawSpecBlock(b, block) {
+  // Keep the whole section on one page; only a section taller than a full
+  // page is allowed to flow, and then it breaks between rows.
+  const flows = block.height > USABLE_H;
+  if (!flows) b.ensure(block.height);
+
+  block.ops.forEach((op) => {
+    switch (op.type) {
+      case "heading": {
+        if (flows) b.ensure(op.h + SPEC_LINE);
+        const top = b.y;
+        b.page.drawRectangle({ x: MARGIN, y: top - 17, width: 3.5, height: 12, color: C.primary });
+        b.page.drawText(safe(op.text), { x: MARGIN + 10, y: top - 16, size: 11.5, font: b.bold, color: C.ink });
+        b.y = top - op.h;
+        break;
+      }
+      case "group": {
+        if (flows) b.ensure(op.h + SPEC_LINE);
+        b.page.drawText(safe(op.text), { x: SPEC_LABEL_X, y: b.y - 18, size: 9.5, font: b.bold, color: C.primary });
+        b.y -= op.h;
+        break;
+      }
+      case "row":
+        if (flows) b.ensure(op.h);
+        b.drawSpecRow(op.labelLines, op.valueLines);
+        break;
+      default:
+        b.y -= op.h;
+    }
+  });
+}
+
+// ---- Registration page --------------------------------------------------
+// Top-down cursor: `y` is the TOP of the next element, so labels, boxes and
+// section rules can never collide.
 function renderRegistrationPage(b, d) {
   const p = b.page;
   const W = b.contentWidth;
-  const labelW = 130;
-  const rowH = 22, rowGap = 9;
-  let y = A4[1] - HEADER_H - 35;
+  const LABEL_W = 132;
+  const ROW_H = 21;
+  const ROW_GAP = 10;
+  let y = CONTENT_TOP;
 
-  const clip = (value, x, baseY, maxW, size = 10) => {
-    let v = safe(value ?? "");
-    while (b.font.widthOfTextAtSize(v, size) > maxW && v.length > 1) v = v.slice(0, -1);
-    p.drawText(v, { x, y: baseY, size, font: b.font, color: DARK });
+  const clip = (value, x, baseY, maxW, size = 9.5) => {
+    p.drawText(ellipsize(b.font, value ?? "", size, maxW), { x, y: baseY, size, font: b.font, color: C.body });
   };
+
+  const box = (x, top, w, h) =>
+    p.drawRectangle({ x, y: top - h, width: w, height: h, borderColor: C.rule, borderWidth: 0.7, color: rgb(0.995, 0.995, 0.995) });
 
   // Title
-  p.drawText("REGISTRATION FORM", { x: MARGIN, y, size: 22, font: b.bold, color: NAVY });
-  y -= 10;
-  p.drawLine({ start: { x: MARGIN, y }, end: { x: MARGIN + W, y }, thickness: 1.5, color: TEAL });
+  p.drawText("REGISTRATION FORM", { x: MARGIN, y: y - 18, size: 18, font: b.bold, color: C.ink });
+  y -= 26;
+  p.drawRectangle({ x: MARGIN, y: y - 2.5, width: 150, height: 2.5, color: C.primary });
   y -= 26;
 
-  // Meta row: Date of Registration | Location
+  // Meta row
   const metaW = (W - 20) / 2;
   const meta = (label, value, x) => {
-    p.drawText(label, { x, y, size: 8, font: b.bold, color: TEAL });
-    p.drawRectangle({ x, y: y - 22, width: metaW, height: 18, borderColor: LINE, borderWidth: 0.8, color: rgb(0.99, 0.99, 0.99) });
-    clip(value, x + 6, y - 17, metaW - 12);
+    p.drawText(label, { x, y: y - 8, size: 7.5, font: b.bold, color: C.primary });
+    box(x, y - 13, metaW, ROW_H);
+    clip(value, x + 7, y - 27.5, metaW - 14);
   };
-  meta("DATE OF REGISTRATION", formatDate(d.registrationDate), MARGIN);
+  meta("DATE OF REGISTRATION", formatDate(d.registrationDate, ""), MARGIN);
   meta("LOCATION", d.location, MARGIN + metaW + 20);
-  y -= 48;
+  y -= 13 + ROW_H + 22;
 
+  // Section head: rule sits well above the first field row.
   const sectionHead = (title) => {
-    y -= 4;
-    p.drawText(title, { x: MARGIN, y, size: 12, font: b.bold, color: TEAL });
-    y -= 7;
-    p.drawLine({ start: { x: MARGIN, y }, end: { x: MARGIN + W, y }, thickness: 0.8, color: rgb(0.8, 0.85, 0.84) });
-    y -= 20;
+    p.drawText(title, { x: MARGIN, y: y - 10, size: 10.5, font: b.bold, color: C.primary });
+    y -= 16;
+    p.drawLine({ start: { x: MARGIN, y }, end: { x: MARGIN + W, y }, thickness: 0.7, color: C.rule });
+    y -= 16; // clearance between the rule and the first input box
   };
 
   const row = (label, value) => {
-    p.drawText(safe(label), { x: MARGIN, y: y + 6, size: 9, font: b.bold, color: DARK });
-    const bx = MARGIN + labelW, bw = W - labelW;
-    p.drawRectangle({ x: bx, y, width: bw, height: rowH, borderColor: LINE, borderWidth: 0.8, color: rgb(0.995, 0.995, 0.995) });
-    clip(value, bx + 6, y + 6, bw - 12);
-    y -= rowH + rowGap;
+    p.drawText(safe(label), { x: MARGIN, y: y - 14.5, size: 9, font: b.bold, color: C.ink });
+    const bx = MARGIN + LABEL_W;
+    const bw = W - LABEL_W;
+    box(bx, y, bw, ROW_H);
+    clip(value, bx + 7, y - 14.5, bw - 14);
+    y -= ROW_H + ROW_GAP;
   };
 
   const row2 = (l1, v1, l2, v2) => {
-    const halfW = (W - 20) / 2, lw = 70;
-    p.drawText(safe(l1), { x: MARGIN, y: y + 6, size: 9, font: b.bold, color: DARK });
-    p.drawRectangle({ x: MARGIN + lw, y, width: halfW - lw, height: rowH, borderColor: LINE, borderWidth: 0.8, color: rgb(0.995, 0.995, 0.995) });
-    clip(v1, MARGIN + lw + 6, y + 6, halfW - lw - 12);
+    const halfW = (W - 20) / 2;
+    const lw = 72;
+    p.drawText(safe(l1), { x: MARGIN, y: y - 14.5, size: 9, font: b.bold, color: C.ink });
+    box(MARGIN + lw, y, halfW - lw, ROW_H);
+    clip(v1, MARGIN + lw + 7, y - 14.5, halfW - lw - 14);
     if (l2 != null) {
       const rx = MARGIN + halfW + 20;
-      p.drawText(safe(l2), { x: rx, y: y + 6, size: 9, font: b.bold, color: DARK });
-      p.drawRectangle({ x: rx + lw, y, width: halfW - lw, height: rowH, borderColor: LINE, borderWidth: 0.8, color: rgb(0.995, 0.995, 0.995) });
-      clip(v2, rx + lw + 6, y + 6, halfW - lw - 12);
+      p.drawText(safe(l2), { x: rx, y: y - 14.5, size: 9, font: b.bold, color: C.ink });
+      box(rx + lw, y, halfW - lw, ROW_H);
+      clip(v2, rx + lw + 7, y - 14.5, halfW - lw - 14);
     }
-    y -= rowH + rowGap;
+    y -= ROW_H + ROW_GAP;
   };
 
-  // PERSONAL INFORMATION
   sectionHead("PERSONAL INFORMATION");
   row("First Name", d.firstName);
   row("Last Name", d.lastName);
-  row("Date of Birth", d.dob ? formatDate(d.dob) : "");
+  row("Date of Birth", formatDate(d.dob, ""));
   row("Email", d.email);
-  // Gender (checkboxes)
-  p.drawText("Gender", { x: MARGIN, y: y + 6, size: 9, font: b.bold, color: DARK });
-  let gx = MARGIN + labelW;
+  p.drawText("Gender", { x: MARGIN, y: y - 14.5, size: 9, font: b.bold, color: C.ink });
+  let gx = MARGIN + LABEL_W;
   ["Male", "Female"].forEach((g) => {
-    drawCheckbox(p, gx, y + 4, 12, d.gender === g);
-    p.drawText(g, { x: gx + 18, y: y + 6, size: 10, font: b.font, color: DARK });
+    drawCheckbox(p, gx, y - 16, 11, d.gender === g);
+    p.drawText(g, { x: gx + 17, y: y - 14.5, size: 9.5, font: b.font, color: C.body });
     gx += 90;
   });
-  y -= rowH + rowGap;
+  y -= ROW_H + ROW_GAP;
   row("Phone Number", d.phone);
   row("Identity Type", d.identityType);
   row("Id No", d.identityNumber);
   row("Occupation", d.occupation);
 
-  // ADDRESS DETAIL
+  y -= 8;
   sectionHead("ADDRESS DETAIL");
   row("Present Address", d.address);
   row2("City", d.city, "State", d.state);
   row2("Zip Code", d.zipCode, null, null);
 
-  // WORKING DETAIL
+  y -= 8;
   sectionHead("WORKING DETAIL");
   const map = d.workTypes || {};
-  let wx = MARGIN, wy = y;
+  let wx = MARGIN;
+  let wy = y;
   WORK_TYPES.forEach((t) => {
-    const tw = 16 + b.font.widthOfTextAtSize(t, 10) + 22;
-    if (wx + tw > MARGIN + W) { wx = MARGIN; wy -= 24; }
-    drawCheckbox(p, wx, wy - 2, 12, !!map[t]);
-    p.drawText(t, { x: wx + 16, y: wy, size: 10, font: b.font, color: DARK });
+    const tw = 17 + b.font.widthOfTextAtSize(t, 9.5) + 22;
+    if (wx + tw > MARGIN + W) {
+      wx = MARGIN;
+      wy -= 22;
+    }
+    drawCheckbox(p, wx, wy - 15, 11, !!map[t]);
+    p.drawText(t, { x: wx + 17, y: wy - 13.5, size: 9.5, font: b.font, color: C.body });
     wx += tw;
   });
 }
 
-// ---- Agreement body ----------------------------------------------------
+// ---- Agreement body -----------------------------------------------------
 
-function material(formData, name) {
-  return formData[name] === "Other" ? formData[`${name}Other`] || "Other" : formData[name] || "____";
+function checkedClauses(items, checks, texts, bucket) {
+  const m = checks || {};
+  const t = texts || {};
+  return items
+    .filter((item) => (m[item.key] === undefined ? true : m[item.key]))
+    .map((item) => {
+      const override = t[`${bucket}.${item.key}`];
+      return val(override === undefined ? item.label : override);
+    })
+    .filter(Boolean);
+}
+
+function customClauses(list) {
+  return (list || []).map(val).filter(Boolean);
 }
 
 function renderAgreement(b, d) {
   const ownerName = `${d.firstName || ""} ${d.lastName || ""}`.trim() || "____________";
   const ownerAddr = [d.address, d.city, d.state, d.zipCode].filter(Boolean).join(", ") || "____________";
 
-  // PAGE 1 — Registration (header/footer but NO signatures)
-  b.newPage(false);
+  // PAGE 1 — Registration
+  b.newPage();
   renderRegistrationPage(b, d);
 
-  // Start agreement pages (with signatures enabled)
-  b.newPage(true);
-
   // PAGE 2 — Terms of Agreement
+  b.newPage();
   b.sectionTitle("TERMS OF AGREEMENT");
   b.text(`This Construction Agreement is made and entered into on ${formatDate(d.registrationDate)} by and between:`, { font: b.bold });
-  b.text(`OWNER: ${ownerName}`, { color: RED, font: b.bold, gap: 1 });
-  b.text(`${d.identityType || "ID"} No. - ${d.identityNumber || "____________"}`, { color: RED, gap: 1 });
+  b.text(`OWNER: ${ownerName}`, { color: C.danger, font: b.bold, gap: 2 });
+  b.text(`${val(d.identityType) || "ID"} No. - ${val(d.identityNumber) || "____________"}`, { color: C.danger, gap: 2 });
   b.text(ownerAddr);
   b.text("AND", { font: b.bold });
-  b.text(`CONTRACTOR: ${CONTRACTOR.name}`, { color: RED, font: b.bold, gap: 1 });
+  b.text(`CONTRACTOR: ${CONTRACTOR.name}`, { color: C.danger, font: b.bold, gap: 2 });
   b.text(CONTRACTOR.addressLines.join(" "));
-  b.gap(8);
-  b.subTitle("Project Description");
-  b.text("The Contractor agrees to perform the construction work described as follows:");
-  b.keyVal("Total Plot area", d.plotArea ? `${d.plotArea} sq. ft.` : "____________");
-  b.keyVal("Covered area", d.coveredArea ? `${d.coveredArea} sq. ft. (approx)` : "____________");
-  b.keyVal("Facing of the Plot", d.plotFacing || "____");
-  b.keyVal("Type of Construction", d.constructionType || "____");
-  b.keyVal("Address", d.projectAddress || "____________");
+  b.gap(10);
+  b.subTitle("PROJECT DESCRIPTION");
+  b.text("The Contractor agrees to perform the construction work described as follows:", { gap: 10 });
+  b.specRow("Project Name", d.projectName);
+  b.specRow("Total Plot Area", val(d.plotArea) ? `${val(d.plotArea)} sq. ft.` : "");
+  b.specRow("Covered Area", val(d.coveredArea) ? `${val(d.coveredArea)} sq. ft. (approx)` : "");
+  b.specRow("Facing of the Plot", d.plotFacing);
+  b.specRow("Type of Construction", d.constructionType);
+  b.specRow("Project Address", d.projectAddress);
 
-  // PAGE 3 — Scope of Work
-  b.newPage();
-  b.sectionTitle("SCOPE OF WORK");
-  b.text("This covers the basic building structure involving use of:");
-  b.bullet(`Cement - ${material(d, "cement")} (For Masonry & Slab Work).`);
-  b.bullet(`Good quality bricks - ${material(d, "bricks")}.`);
-  b.bullet(`ISI steel - ${material(d, "steel")} (FE 500) (Subject to Availability).`);
-  b.bullet(`Wooden frames will be of ${material(d, "wood")}. (Size - 5/3)`);
-  SCOPE_STATIC_LINES.forEach((line) => b.bullet(line));
-  b.bullet(`Structural Warranty up to ${d.structuralWarrantyYears || "1"} Year(s).`);
+  // PAGE 3 — Scope of Work (two-column table + clauses)
+  const scopeRows = scopeTableRows(d);
+  const scopeClauses = customClauses(d.scopeLines);
+  if (scopeRows.length || scopeClauses.length) {
+    b.newPage();
+    b.sectionTitle("SCOPE OF WORK");
+    if (scopeRows.length) {
+      b.text("This covers the basic building structure involving use of:", { gap: 12 });
+      drawTable(
+        b,
+        [
+          { label: "Scope of Work", w: 185 },
+          { label: "Description", w: CONTENT_W - 185 },
+        ],
+        scopeRows.map((r) => ({ cells: [r.scope, r.description] }))
+      );
+      b.gap(20);
+    }
+    scopeClauses.forEach((line) => b.bullet(line));
+  }
 
   // PAGE 4 — Specification of Work
-  b.newPage();
-  b.sectionTitle("SPECIFICATION OF WORK");
-  SPEC_STATIC.intro.forEach((para) => b.text(para, { gap: 3 }));
-  b.gap(4);
-
-  b.subTitle("FOUNDATION WORK");
-  b.keyVal("Excavation", `${d.excavationLength || ""} x ${d.excavationWidth || ""} x ${d.excavationDepth || ""}`);
-  b.keyVal("Matting", d.foundationMatting);
-  b.keyVal("Bars used", "As per Drawing");
-  b.keyVal("Mortar", d.foundationMortar);
-  b.gap(4);
-
-  b.subTitle("TIE BEAM");
-  b.keyVal("Size", d.tieBeamSize);
-  b.keyVal("No. of bars", d.tieBeamBars);
-  b.keyVal("Bars used", d.tieBeamBarSize);
-  b.keyVal("Stirrups bars", d.tieBeamStirrups);
-  b.keyVal("Spacing", d.tieBeamSpacing);
-  b.keyVal("Mortar", d.tieBeamMortar);
-  b.gap(4);
-
-  b.subTitle("COLUMN WORK");
-  b.keyVal("Size", d.columnSize);
-  b.keyVal("No. of bars", d.columnBars);
-  b.keyVal("Bars used", d.columnBarSize);
-  b.keyVal("Stirrups bars", d.columnStirrups);
-  b.keyVal("Spacing", d.columnSpacing);
-  b.keyVal("Mortar", d.columnMortar);
-  b.gap(4);
-
-  b.subTitle("SLAB DETAILS");
-  b.keyVal("Matting Steel Bars", d.slabMattingBars);
-  b.keyVal("Bar Used In Beam", d.slabBeamBars);
-  b.keyVal("No. of Bars used in Beam", d.slabBeamBarCount);
-  b.keyVal("Spacing in Matting", d.slabSpacing);
-  b.keyVal("Mortar Ratio", d.slabMortar);
-  b.gap(4);
-
-  if (d.specificationChecks?.["Parapet Wall"] ?? true) {
-    b.subTitle("PARAPET WALL");
-    b.keyVal("Height", d.parapetHeight);
-    b.keyVal("Mortar Ratio", d.parapetMortar);
-    b.gap(6);
-  }
-
-  if (d.specificationChecks?.["Plaster Work"] ?? true) {
-    b.subTitle("PLASTER WORK");
-    b.keyVal("Ratio", d.plasterRatio || "1:5 (1 Cement : 5 Coarse Sand)");
-    b.gap(6);
-  }
-
-  if (d.specificationChecks?.["Below the Tie Beam (Brick Work with Rat-Trap Bond)"] ?? true) {
-    b.subTitle("BELOW THE TIE BEAM (BRICK WORK WITH RAT-TRAP BOND)");
-    b.keyVal("Wall", d.belowTieBeamWallThickness || "9 inches");
-    b.keyVal("Mortar", d.belowTieBeamMortar || "1:5 (1 Cement : 5 Coarse Sand)");
-    b.gap(6);
-  }
-
-  if (d.specificationChecks?.["Above the Tie Beam (Brick Work Rat-Trap Bond)"] ?? true) {
-    b.subTitle("ABOVE THE TIE BEAM (BRICK WORK RAT-TRAP BOND)");
-    b.keyVal("Outer Wall", d.outerWallThickness || "4 inches");
-    b.keyVal("Inner Wall", d.innerWallThickness || "4 inches");
-    b.keyVal("Mortar", d.aboveTieBeamMortar || "1:4 (1 Cement : 4 Coarse Sand)");
-    b.gap(6);
-  }
-
-  if (d.specificationChecks?.["Mumty"] ?? true) {
-    b.subTitle("MUMTY");
-    b.text(d.mumtyNotes || SPEC_STATIC.mumti, { gap: 5 });
-    b.gap(6);
-  }
-
-  if (d.specificationChecks?.["RCC Circular Septic Tank"] ?? true) {
-    b.subTitle("RCC CIRCULAR SEPTIC TANK");
-    b.text(d.septicTankNotes || SPEC_STATIC.septic, { gap: 5 });
-    b.gap(6);
-  }
-
-  if (d.specificationChecks?.["Rat-Trap Bond Details"] ?? true) {
-    b.subTitle("RAT-TRAP BOND DETAILS");
-    b.text(SPEC_STATIC.ratTrap, { gap: 5 });
-  }
-
-  (d.customSpecifications || []).forEach((item) => {
-    const enabled = d.customSpecificationChecks?.[item.id] ?? true;
-    if (!enabled) return;
-    b.subTitle(String(item.title || "CUSTOM SPECIFICATION").toUpperCase());
-    const note = d[`customSpecNote_${item.id}`];
-    if (note && note.trim()) {
-      b.text(note, { gap: 5 });
-    }
-    b.gap(6);
+  const generalClauses = customClauses(d.generalSpecClauses);
+  const blocks = [];
+  SPEC_SECTIONS.forEach((section) => {
+    if ((d.specificationChecks?.[section.key] ?? true) === false) return;
+    const rows = fieldRows(d, section.fields);
+    const groups = (section.groups || [])
+      .map((g) => ({ title: g.title, rows: fieldRows(d, g.fields) }))
+      .filter((g) => g.rows.length);
+    if (!rows.length && !groups.length) return;
+    blocks.push(layoutSpecSection(b, section.title, rows, groups));
   });
+  (d.customSpecifications || [])
+    .filter((item) => d.customSpecificationChecks?.[item.id] ?? true)
+    .forEach((item) => {
+      const title = val(item.title);
+      const note = val(d[`customSpecNote_${item.id}`]);
+      if (title && note) blocks.push(layoutSpecSection(b, title, [{ label: "Details", value: note }], []));
+    });
+
+  if (generalClauses.length || blocks.length) {
+    b.newPage();
+    b.sectionTitle("SPECIFICATION OF WORK");
+    if (generalClauses.length) {
+      generalClauses.forEach((para) => b.text(para, { gap: 4 }));
+      b.gap(8);
+    }
+    blocks.forEach((block) => drawSpecBlock(b, block));
+  }
 
   // PAGE 5 — Exclusions / Inclusions
-  b.newPage();
-  b.sectionTitle("EXCLUSIONS");
-  renderChecked(b, EXCLUSIONS, d.exclusions);
-  renderCustom(b, d.exclusionsCustom);
-  b.gap(10);
-  b.sectionTitle("INCLUSIONS");
-  renderChecked(b, INCLUSIONS, d.inclusions);
-  renderCustom(b, d.inclusionsCustom);
+  const exclusions = [
+    ...checkedClauses(EXCLUSIONS, d.exclusions, d.clauseText, "exclusions"),
+    ...customClauses(d.exclusionsCustom),
+  ];
+  const inclusions = [
+    ...checkedClauses(INCLUSIONS, d.inclusions, d.clauseText, "inclusions"),
+    ...customClauses(d.inclusionsCustom),
+  ];
+  if (exclusions.length || inclusions.length) {
+    b.newPage();
+    if (exclusions.length) {
+      b.sectionTitle("EXCLUSIONS");
+      exclusions.forEach((t) => b.bullet(t));
+      b.gap(14);
+    }
+    if (inclusions.length) {
+      b.sectionTitle("INCLUSIONS");
+      inclusions.forEach((t) => b.bullet(t));
+    }
+  }
 
   // PAGE 6 — Client Consent
-  b.newPage();
-  b.sectionTitle("CLIENT'S CONSENT");
-  renderChecked(b, CLIENT_CONSENT, d.clientConsentChecks, true);
-  renderCustom(b, d.clientConsentCustom, true);
+  const clientConsent = [
+    ...checkedClauses(CLIENT_CONSENT, d.clientConsentChecks, d.clauseText, "clientConsent"),
+    ...customClauses(d.clientConsentCustom),
+  ];
+  if (clientConsent.length) {
+    b.newPage();
+    b.sectionTitle("CLIENT'S CONSENT");
+    clientConsent.forEach((t) => b.checkboxBullet(t));
+  }
 
   // PAGE 7 — Contractor Consent
-  b.newPage();
-  b.sectionTitle("CONTRACTOR'S CONSENT");
-  b.text(CONTRACTOR_CONSENT_INTRO, { gap: 8 });
-  renderChecked(b, CONTRACTOR_CONSENT, d.contractorConsentChecks, true);
-  renderCustom(b, d.contractorConsentCustom, true);
+  const contractorConsent = [
+    ...checkedClauses(CONTRACTOR_CONSENT, d.contractorConsentChecks, d.clauseText, "contractorConsent"),
+    ...customClauses(d.contractorConsentCustom),
+  ];
+  if (contractorConsent.length) {
+    b.newPage();
+    b.sectionTitle("CONTRACTOR'S CONSENT");
+    b.text(CONTRACTOR_CONSENT_INTRO, { gap: 12 });
+    contractorConsent.forEach((t) => b.checkboxBullet(t));
+  }
 
-  // PAGE 8 — Terms of Payment (table FIRST, then notes well below)
+  // PAGE 8 — Terms of Payment
+  const paymentRows = (d.paymentRows || []).filter(
+    (r) => val(r.scope) || val(r.area) || val(r.rate) || val(r.amount)
+  );
   b.newPage();
   b.sectionTitle("TERMS OF PAYMENT");
-  renderPaymentTable(b, d.paymentRows || []);
-  b.gap(38); // >= 30-40pt clearance below the table
-  b.subTitle("Payment Notes");
-  PAYMENT_NOTES.forEach((n, i) => b.text(`${i + 1}. ${n}`, { gap: 4 }));
-  b.gap(4);
-  b.text(PAYMENT_NOTE_FOOTER, { size: 10, color: GREY });
+  if (paymentRows.length) {
+    renderPaymentTable(b, paymentRows);
+    b.gap(26);
+  }
+  b.subTitle("PAYMENT NOTES");
+  PAYMENT_NOTES.forEach((n, i) => b.text(`${i + 1}.  ${n}`, { gap: 5 }));
+  b.gap(6);
+  b.text(PAYMENT_NOTE_FOOTER, { size: 9.5, color: C.muted });
 
   // PAGE 9 — Payment Milestones
+  const milestones = (d.milestones || []).filter((m) => val(m.percentage) || val(m.description));
+  if (milestones.length) {
+    b.newPage();
+    b.sectionTitle("PAYMENT MILESTONES");
+    const grandTotal = computeGrandTotal(paymentRows);
+    drawTable(
+      b,
+      [
+        { label: "%", w: 55, align: "center" },
+        { label: "Description", w: CONTENT_W - 55 - 120 },
+        { label: "Amount", w: 120, align: "right" },
+      ],
+      milestones.map((m) => ({
+        cells: [
+          val(m.percentage) ? `${val(m.percentage)}%` : "",
+          val(m.description),
+          val(m.percentage) ? inr((grandTotal * (Number(m.percentage) || 0)) / 100) : "",
+        ],
+      }))
+    );
+    b.gap(22);
+    b.text(
+      "This payment structure ensures that funds are released as specific milestones are met, providing a clear and transparent basis for progress payments throughout the duration of the project.",
+      { font: b.bold }
+    );
+  }
+
+  // FINAL PAGE — the one and only signature block
+  renderSignaturePage(b);
+}
+
+// The one and only signature page. Same block as before, now on its own page
+// directly under the heading instead of repeating on every page.
+function renderSignaturePage(b) {
   b.newPage();
-  b.sectionTitle("PAYMENT MILESTONES");
-  const grandTotal = computeGrandTotal(d.paymentRows || []);
-  const milestoneRows = (d.milestones || []).map((m) => ({
-    cells: [
-      `${m.percentage || 0}%`,
-      m.description || "",
-      inr((grandTotal * (Number(m.percentage) || 0)) / 100),
-    ],
-  }));
-  const descW = b.contentWidth - 60 - 120;
-  drawTable(
-    b,
-    [
-      { label: "%", w: 60, align: "center" },
-      { label: "Description", w: descW },
-      { label: "Amount", w: 120, align: "right" },
-    ],
-    milestoneRows
-  );
-  b.gap(14);
-  b.text(
-    "This payment structure ensures that funds are released as specific milestones are met, providing a clear and transparent basis for progress payments throughout the duration of the project.",
-    { font: b.bold }
-  );
-  // (Signature block removed; now appears in drawChrome on every page)
-}
+  b.sectionTitle("SIGNATURES");
 
-function renderChecked(b, items, map, useCheckboxes = false) {
-  const m = map || {};
+  const sigY = b.y - 24;
+  const p = b.page;
 
-  items.forEach((item) => {
-    const checked = m[item.key] === undefined ? true : m[item.key];
-
-    if (checked) {
-      if (useCheckboxes) {
-        b.checkboxBullet(item.label);
-      } else {
-        b.bullet(item.label);
-      }
-    }
+  p.drawText("Signature", { x: MARGIN, y: sigY, size: 11, font: b.bold, color: C.danger });
+  p.drawLine({
+    start: { x: MARGIN + 62, y: sigY + 5 },
+    end: { x: A4[0] - MARGIN, y: sigY + 5 },
+    thickness: 0.8,
+    color: C.rule,
   });
+  p.drawText(SIGNATURE_ACKNOWLEDGEMENT, {
+    x: MARGIN,
+    y: sigY - 20,
+    size: 9,
+    font: b.font,
+    color: C.body,
+    maxWidth: CONTENT_W,
+    lineHeight: 12,
+  });
+  p.drawText("Client's Signature:", { x: MARGIN, y: sigY - 55, size: 10, font: b.bold, color: C.ink });
+  p.drawText("Advisor's Signature:", { x: A4[0] / 2 + 10, y: sigY - 55, size: 10, font: b.bold, color: C.ink });
+  p.drawText("Date:", { x: MARGIN, y: sigY - 78, size: 9, font: b.font, color: C.body });
+  p.drawText("Date:", { x: A4[0] / 2 + 10, y: sigY - 78, size: 9, font: b.font, color: C.body });
+  b.y = sigY - 90;
 }
 
-function renderCustom(b, list, useCheckboxes = false) {
-  (list || [])
-    .filter((t) => t && t.trim())
-    .forEach((t) => {
-      if (useCheckboxes) {
-        b.checkboxBullet(t);
-      } else {
-        b.bullet(t);
-      }
-    });
-}
 function renderPaymentTable(b, rows) {
-  const scopeW = b.contentWidth - 40 - 65 - 65 - 95;
-  const columns = [
-    { label: "S.No", w: 40, align: "center" },
-    { label: "Scope of Work", w: scopeW },
-    { label: "Area", w: 65, align: "right" },
-    { label: "Rate", w: 65, align: "right" },
-    { label: "Amount", w: 95, align: "right" },
-  ];
+  const scopeW = CONTENT_W - 40 - 70 - 70 - 100;
   let total = 0;
   const dataRows = rows.map((row, i) => {
     const amt = computeAmount(row);
     total += amt;
-    return { cells: [i + 1, row.scope, row.area, row.rate, amt ? amt.toLocaleString("en-IN") : ""] };
+    return {
+      cells: [i + 1, val(row.scope), val(row.area), val(row.rate), amt ? amt.toLocaleString("en-IN") : ""],
+    };
   });
-  dataRows.push({ cells: ["", "", "", "TOTAL", total.toLocaleString("en-IN")], bold: true, fill: TEAL_SOFT });
-  drawTable(b, columns, dataRows);
+  dataRows.push({ cells: ["", "", "", "TOTAL", total.toLocaleString("en-IN")], bold: true, fill: C.tint });
+  drawTable(
+    b,
+    [
+      { label: "S.No", w: 40, align: "center" },
+      { label: "Scope of Work", w: scopeW },
+      { label: "Area", w: 70, align: "right" },
+      { label: "Rate", w: 70, align: "right" },
+      { label: "Amount", w: 100, align: "right" },
+    ],
+    dataRows
+  );
 }
 
-// Stamp "Page X of Y" on every agreement page (over the footer band).
-function stampPageNumbers(pages, font) {
+// ---- Uploaded drawings --------------------------------------------------
+// Each uploaded page/image gets a full agreement page: same header, same
+// footer, same margins, a caption, and the artwork fitted inside a thin frame.
+
+async function embedAttachment(doc, att) {
+  const bytes = await att.file.arrayBuffer();
+  const type = String(att.file.type || "").toLowerCase();
+  const name = String(att.file.name || "").toLowerCase();
+
+  if (type.startsWith("image/") || /\.(png|jpe?g|jpg)$/.test(name)) {
+    const isPng = type.includes("png") || name.endsWith(".png");
+    const img = isPng ? await doc.embedPng(bytes) : await doc.embedJpg(bytes);
+    return [{ kind: "image", art: img, width: img.width, height: img.height, rotation: 0 }];
+  }
+
+  const src = await PDFDocument.load(bytes);
+  const embedded = await doc.embedPages(src.getPages());
+  return embedded.map((art, i) => ({
+    kind: "page",
+    art,
+    width: art.width,
+    height: art.height,
+    rotation: src.getPage(i).getRotation().angle || 0,
+  }));
+}
+
+function drawAttachmentPage(b, item, caption) {
+  b.newPage();
+  if (caption) b.sectionTitle(caption);
+
+  const boxTop = b.y - 4;
+  const boxBottom = BOTTOM_LIMIT + 6;
+  const boxW = CONTENT_W;
+  const boxH = boxTop - boxBottom;
+
+  const rot = ((item.rotation % 360) + 360) % 360;
+  const swapped = rot === 90 || rot === 270;
+  const natW = swapped ? item.height : item.width;
+  const natH = swapped ? item.width : item.height;
+  const scale = Math.min(boxW / natW, boxH / natH);
+  const drawW = natW * scale;
+  const drawH = natH * scale;
+  const sw = item.width * scale;
+  const sh = item.height * scale;
+  const x0 = MARGIN + (boxW - drawW) / 2;
+  const y0 = boxBottom + (boxH - drawH) / 2;
+
+  // Thin frame around the artwork.
+  b.page.drawRectangle({
+    x: x0 - 4,
+    y: y0 - 4,
+    width: drawW + 8,
+    height: drawH + 8,
+    borderColor: C.rule,
+    borderWidth: 0.6,
+  });
+
+  const placement = { 0: { x: x0, y: y0, r: 0 }, 90: { x: x0, y: y0 + drawH, r: -90 }, 180: { x: x0 + sw, y: y0 + sh, r: 180 }, 270: { x: x0 + drawW, y: y0, r: 90 } }[rot];
+  const options = { x: placement.x, y: placement.y, width: sw, height: sh, rotate: degrees(placement.r) };
+
+  if (item.kind === "image") b.page.drawImage(item.art, options);
+  else b.page.drawPage(item.art, options);
+
+  b.y = boxBottom;
+}
+
+// Stamp "Page X of Y" on every page of the finished document, so uploaded
+// drawings are numbered in the same continuous sequence.
+function stampPageNumbers(doc, font) {
+  const pages = doc.getPages();
   const total = pages.length;
   pages.forEach((page, i) => {
+    const { width } = page.getSize();
     const label = `Page ${i + 1} of ${total}`;
     const w = font.widthOfTextAtSize(label, 8);
-    page.drawText(label, { x: A4[0] - MARGIN - w, y: 9, size: 8, font, color: WHITE });
+    page.drawText(label, { x: width - MARGIN - w, y: 14, size: 8, font, color: C.white });
   });
 }
 
-// Load the brand logo from /public and embed it (PNG). Returns null on any
-// failure so generation still works with the vector fallback mark.
+// Load the brand logo from /public and embed it (PNG). Falls back through the
+// configured candidates, then to the vector mark, so generation never fails.
 async function loadLogoImage(doc) {
-  try {
-    const url = (process.env.PUBLIC_URL || "") + "/Brickmason_logo.png";
-    const res = await fetch(url);
-    if (!res.ok) return null;
-    const buf = await res.arrayBuffer();
-    return await doc.embedPng(buf);
-  } catch (e) {
-    console.warn("BrickMason logo not embedded, using vector fallback:", e);
-    return null;
+  const base = process.env.PUBLIC_URL || "";
+  for (const file of BRAND.logoFiles || []) {
+    try {
+      const res = await fetch(base + file);
+      if (!res.ok) continue;
+      return await doc.embedPng(await res.arrayBuffer());
+    } catch (e) {
+      // try the next candidate
+    }
   }
+  return null;
+}
+
+async function makeFonts(doc) {
+  return {
+    regular: await doc.embedFont(StandardFonts.Helvetica),
+    bold: await doc.embedFont(StandardFonts.HelveticaBold),
+    logo: await loadLogoImage(doc),
+  };
 }
 
 // ---- Public API --------------------------------------------------------
 
 export async function generateAgreementPdf(formData) {
+  const headerMeta = {
+    projectName: formData.projectName,
+    agreementNumber: formData.agreementNumber,
+    date: formData.registrationDate,
+  };
+
   // 1) Build the agreement document.
   const agreementDoc = await PDFDocument.create();
-  const fonts = {
-    regular: await agreementDoc.embedFont(StandardFonts.Helvetica),
-    bold: await agreementDoc.embedFont(StandardFonts.HelveticaBold),
-    logo: await loadLogoImage(agreementDoc),
-  };
-  const b = new Builder(agreementDoc, fonts);
-  renderAgreement(b, formData);
-  stampPageNumbers(agreementDoc.getPages(), fonts.bold);
-
+  const agreementFonts = await makeFonts(agreementDoc);
+  renderAgreement(new Builder(agreementDoc, agreementFonts, headerMeta), formData);
   const agreementCount = agreementDoc.getPageCount();
 
-  // 2) Collect attachments (new array + legacy single floorPlanFile).
+  // 2) Collect attachments (array + legacy single floorPlanFile).
   const atts = [...(formData.attachments || [])].filter((a) => a && a.file);
   if (formData.floorPlanFile) {
     atts.push({ file: formData.floorPlanFile, insertAfterPage: "end" });
   }
 
-  // No attachments -> return the agreement as-is.
-  if (atts.length === 0) return agreementDoc.save();
+  if (atts.length === 0) {
+    stampPageNumbers(agreementDoc, agreementFonts.bold);
+    return agreementDoc.save();
+  }
 
-  // 3) Assemble a final document, inserting attachment pages at chosen spots.
+  // 3) Assemble the final document, giving every uploaded drawing a proper
+  //    agreement page at the requested position.
   const finalDoc = await PDFDocument.create();
+  const finalFonts = await makeFonts(finalDoc);
+  const fb = new Builder(finalDoc, finalFonts, headerMeta);
   const agreementPages = await finalDoc.copyPages(agreementDoc, agreementDoc.getPageIndices());
 
   for (const att of atts) {
     try {
-      const bytes = await att.file.arrayBuffer();
-      const src = await PDFDocument.load(bytes);
-      att._pages = await finalDoc.copyPages(src, src.getPageIndices());
+      att._items = await embedAttachment(finalDoc, att);
     } catch (e) {
-      console.error("Failed to merge PDF:", e);
-      throw new Error(`Could not merge "${att.file.name || "an attached PDF"}". Make sure it is a valid PDF file.`);
+      console.error("Failed to merge attachment:", e);
+      throw new Error(
+        `Could not merge "${att.file.name || "an attached file"}". Make sure it is a valid PDF, PNG or JPG file.`
+      );
     }
   }
 
@@ -775,22 +1019,25 @@ export async function generateAgreementPdf(formData) {
     a.insertAfterPage === "end" ||
     (typeof a.insertAfterPage === "number" && a.insertAfterPage > agreementCount);
 
+  const place = (att) => {
+    const label = [val(att.kind), val(att.title)].filter(Boolean).join(" - ");
+    att._items.forEach((item, i) => {
+      const suffix = att._items.length > 1 ? ` (${i + 1} of ${att._items.length})` : "";
+      drawAttachmentPage(fb, item, (label || "ATTACHMENT").toUpperCase() + suffix);
+    });
+  };
+
   agreementPages.forEach((page, i) => {
     finalDoc.addPage(page);
-    const pageNum = i + 1;
-    atts
-      .filter((a) => a._pages && !isEnd(a) && a.insertAfterPage === pageNum)
-      .forEach((a) => a._pages.forEach((p) => finalDoc.addPage(p)));
+    atts.filter((a) => !isEnd(a) && a.insertAfterPage === i + 1).forEach(place);
   });
+  atts.filter(isEnd).forEach(place);
 
-  atts
-    .filter((a) => a._pages && isEnd(a))
-    .forEach((a) => a._pages.forEach((p) => finalDoc.addPage(p)));
-
+  stampPageNumbers(finalDoc, finalFonts.bold);
   return finalDoc.save();
 }
 
-export function downloadPdf(bytes, filename = "BrickMason-Agreement.pdf") {
+export function downloadPdf(bytes, filename = "Construction-Agreement.pdf") {
   const blob = new Blob([bytes], { type: "application/pdf" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");

@@ -1,8 +1,9 @@
 // src/pages/FloorPlan.js
-// Dynamic PDF attachments. Each entry: { file, title, insertAfterPage }.
-// Pages are merged into the generated agreement at the chosen position.
+// Uploaded drawings. Each entry: { file, kind, title, insertAfterPage }.
+// PDFs and images are both accepted; each uploaded page is placed on a full
+// agreement page with the same header, footer, margins and page numbering.
 import { btnStyle, dangerBtnStyle, inputStyle, labelStyle } from "../components/fields";
-import { ATTACHMENT_AFTER_OPTIONS } from "../Services/defaults";
+import { ATTACHMENT_AFTER_OPTIONS, ATTACHMENT_KINDS, ATTACHMENT_ACCEPT } from "../Services/defaults";
 
 function FloorPlan({ formData, setFormData }) {
   const attachments = formData.attachments || [];
@@ -15,7 +16,7 @@ function FloorPlan({ formData, setFormData }) {
   const addAttachment = () =>
     setFormData({
       ...formData,
-      attachments: [...attachments, { file: null, title: "", insertAfterPage: "end" }],
+      attachments: [...attachments, { file: null, kind: ATTACHMENT_KINDS[0], title: "", insertAfterPage: "end" }],
     });
 
   const removeAttachment = (i) =>
@@ -24,12 +25,13 @@ function FloorPlan({ formData, setFormData }) {
   return (
     <div>
       <p style={{ fontSize: "14px", color: "#374151", marginTop: 0 }}>
-        Attach floor plans, drawings or any extra PDFs. Each one is merged into the agreement at
-        the position you choose.
+        Attach floor plans, elevations, structural drawings or any extra PDF/image. Each one is
+        placed on its own agreement page - same header, same footer, and included in the
+        continuous page numbering.
       </p>
 
       {attachments.length === 0 && (
-        <p style={{ fontSize: "13px", color: "#9ca3af", fontStyle: "italic" }}>No PDFs added yet.</p>
+        <p style={{ fontSize: "13px", color: "#9ca3af", fontStyle: "italic" }}>No drawings added yet.</p>
       )}
 
       {attachments.map((a, i) => (
@@ -37,14 +39,14 @@ function FloorPlan({ formData, setFormData }) {
           key={i}
           style={{
             border: "1px solid #e5e7eb",
-            borderRadius: "8px",
+            borderRadius: "10px",
             padding: "14px",
             marginBottom: "12px",
             background: "#fafafa",
           }}
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "10px" }}>
-            <strong style={{ fontSize: "13px", color: "#374151" }}>PDF #{i + 1}</strong>
+            <strong style={{ fontSize: "13px", color: "#374151" }}>Drawing #{i + 1}</strong>
             <button type="button" onClick={() => removeAttachment(i)} style={{ ...dangerBtnStyle, padding: "4px 10px" }}>
               Remove
             </button>
@@ -52,10 +54,10 @@ function FloorPlan({ formData, setFormData }) {
 
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "12px" }}>
             <div>
-              <label style={labelStyle}>PDF File</label>
+              <label style={labelStyle}>File (PDF, PNG or JPG)</label>
               <input
                 type="file"
-                accept="application/pdf"
+                accept={ATTACHMENT_ACCEPT}
                 onChange={(e) => update(i, { file: e.target.files[0] || null })}
               />
               {a.file && (
@@ -66,18 +68,34 @@ function FloorPlan({ formData, setFormData }) {
             </div>
 
             <div>
+              <label style={labelStyle}>Type</label>
+              <select
+                style={inputStyle}
+                value={a.kind || ""}
+                onChange={(e) => update(i, { kind: e.target.value })}
+              >
+                <option value="">No label</option>
+                {ATTACHMENT_KINDS.map((k) => (
+                  <option key={k} value={k}>
+                    {k}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
               <label style={labelStyle}>Title (optional)</label>
               <input
                 type="text"
                 style={inputStyle}
-                placeholder="e.g. Ground Floor Plan"
+                placeholder="e.g. Ground Floor"
                 value={a.title || ""}
                 onChange={(e) => update(i, { title: e.target.value })}
               />
             </div>
 
             <div>
-              <label style={labelStyle}>Append After Page</label>
+              <label style={labelStyle}>Insert After Page</label>
               <select
                 style={inputStyle}
                 value={a.insertAfterPage}
@@ -98,7 +116,7 @@ function FloorPlan({ formData, setFormData }) {
       ))}
 
       <button type="button" onClick={addAttachment} style={btnStyle}>
-        + Add PDF
+        + Add Drawing
       </button>
     </div>
   );

@@ -43,7 +43,11 @@ export const dangerBtnStyle = {
 };
 
 // Labelled text/number/date/email input bound to flat formData.
-export function Field({ label, name, formData, onChange, type = "text", placeholder, ...rest }) {
+// `suggestions` renders a datalist: the builder may pick one, but nothing is
+// ever pre-selected, and the placeholder is a hint only - it is never saved
+// and never printed.
+export function Field({ label, name, formData, onChange, type = "text", placeholder, suggestions, ...rest }) {
+  const listId = suggestions && suggestions.length ? `${name}-options` : undefined;
   return (
     <div>
       <label style={labelStyle}>{label}</label>
@@ -54,8 +58,16 @@ export function Field({ label, name, formData, onChange, type = "text", placehol
         value={formData[name] || ""}
         onChange={onChange}
         style={inputStyle}
+        list={listId}
         {...rest}
       />
+      {listId && (
+        <datalist id={listId}>
+          {suggestions.map((opt) => (
+            <option key={opt} value={opt} />
+          ))}
+        </datalist>
+      )}
     </div>
   );
 }

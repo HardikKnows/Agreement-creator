@@ -1,159 +1,193 @@
 // src/pages/Specifications.js
-// Page 7-8: every numeric specification is editable, seeded with PDF defaults.
-import { useEffect, useState } from "react";
-import { Field, grid2, labelStyle } from "../components/fields";
-import { SPEC_DEFAULTS } from "../Services/defaults";
+// Specification of Work, organised into the same categories and sub-groups the
+// PDF prints (Foundation / Brick / RCC / Wood / Plaster / General).
+//
+// Every field starts EMPTY: the greyed text inside an input is a hint, not a
+// value, and nothing is written to the PDF unless the builder types it here.
+// Rows marked "from <step>" are values entered elsewhere in the form and are
+// shown read-only so the same fact is never captured twice.
+import { useState } from "react";
+import { Field, grid2, labelStyle, inputStyle } from "../components/fields";
+import { ClauseList } from "../components/ClauseList";
+import { SPEC_SECTIONS, SPEC_SUGGESTED_CLAUSES, value as val } from "../Services/defaults";
+
+const cardStyle = {
+  border: "1px solid #e5e7eb",
+  borderRadius: "10px",
+  padding: "14px 16px 4px",
+  marginBottom: "14px",
+  background: "#fff",
+};
+
+const groupTitleStyle = {
+  fontSize: "12px",
+  fontWeight: 700,
+  letterSpacing: "0.04em",
+  textTransform: "uppercase",
+  color: "#2a8c80",
+  margin: "6px 0 8px",
+};
 
 function Specifications({ formData, setFormData }) {
-  // Seed defaults once so the form opens pre-filled to match the original.
-  useEffect(() => {
-    if (!formData.__specSeeded) {
-      setFormData((prev) => ({ ...SPEC_DEFAULTS, ...prev, __specSeeded: true }));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const [customSpecTitle, setCustomSpecTitle] = useState("");
 
   const handleChange = (e) => {
     const { name, value } = e.target;
     setFormData((prev) => ({ ...prev, [name]: value }));
   };
 
-  const toggleSpec = (key) => {
+  const isEnabled = (key) => formData.specificationChecks?.[key] ?? true;
+
+  const toggleSpec = (key) =>
     setFormData((prev) => ({
       ...prev,
       specificationChecks: {
         ...(prev.specificationChecks || {}),
-        [key]: !(prev.specificationChecks || {})[key],
+        [key]: !(prev.specificationChecks?.[key] ?? true),
       },
     }));
-  };
 
-  const toggleCustomSpec = (id) => {
+  const toggleCustomSpec = (id) =>
     setFormData((prev) => ({
       ...prev,
       customSpecificationChecks: {
         ...(prev.customSpecificationChecks || {}),
-        [id]: !((prev.customSpecificationChecks || {})[id] ?? true),
+        [id]: !(prev.customSpecificationChecks?.[id] ?? true),
       },
     }));
-  };
-
-  const [customSpecTitle, setCustomSpecTitle] = useState("");
 
   const addCustomSpec = () => {
     if (!customSpecTitle.trim()) return;
-
     setFormData((prev) => ({
       ...prev,
       customSpecifications: [
         ...(prev.customSpecifications || []),
-        {
-          id: Date.now(),
-          title: customSpecTitle,
-        },
+        { id: Date.now(), title: customSpecTitle.trim() },
       ],
     }));
-
     setCustomSpecTitle("");
   };
 
-  const group = (title, fields, key = title) => {
-    const enabled = formData.specificationChecks?.[key] ?? true;
+  const removeCustomSpec = (id) =>
+    setFormData((prev) => ({
+      ...prev,
+      customSpecifications: (prev.customSpecifications || []).filter((s) => s.id !== id),
+    }));
+
+  const renderField = (field, i) => {
+    // Value owned by another step - displayed, never re-entered.
+    if (field.derive) {
+      const current = val(field.derive(formData));
+      return (
+        <div key={`derived-${field.label}-${i}`}>
+          <label style={labelStyle}>{field.label}</label>
+          <div
+            style={{
+              ...inputStyle,
+              background: "#f9fafb",
+              color: current ? "#111827" : "#9ca3af",
+              minHeight: "36px",
+              display: "flex",
+              alignItems: "center",
+            }}
+          >
+            {current || "Not selected"}
+          </div>
+          <div style={{ fontSize: "11px", color: "#9ca3af", marginTop: "4px" }}>from {field.source}</div>
+        </div>
+      );
+    }
+
+    if (field.inputs) {
+      return field.inputs.map((sub) => (
+        <Field
+          key={sub.name}
+          label={sub.label}
+          name={sub.name}
+          placeholder={sub.hint || sub.label}
+          formData={formData}
+          onChange={handleChange}
+        />
+      ));
+    }
+
+    if (field.type === "notes") {
+      return (
+        <div key={field.name} style={{ gridColumn: "1 / -1" }}>
+          <label style={labelStyle}>{field.label}</label>
+          <textarea
+            name={field.name}
+            value={formData[field.name] || ""}
+            onChange={handleChange}
+            rows={3}
+            placeholder="Printed exactly as written. Leave empty to omit."
+            style={{ ...inputStyle, resize: "vertical" }}
+          />
+        </div>
+      );
+    }
 
     return (
-      <div style={{ marginBottom: "18px" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "8px" }}>
-          <input
-            type="checkbox"
-            checked={enabled}
-            onChange={() => toggleSpec(key)}
-          />
-          <label style={{ ...labelStyle, color: "#2a8c80", fontSize: "14px" }}>
-            {title}
-          </label>
-        </div>
-
-        {enabled && (
-          <div style={grid2}>
-            {fields.map(([label, name]) => (
-              <Field
-                key={name}
-                label={label}
-                name={name}
-                formData={formData}
-                onChange={handleChange}
-              />
-            ))}
-          </div>
-        )}
-      </div>
+      <Field
+        key={field.name}
+        label={field.label}
+        name={field.name}
+        placeholder={field.hint || field.label}
+        suggestions={field.suggestions}
+        formData={formData}
+        onChange={handleChange}
+      />
     );
   };
 
   return (
     <div>
-      {group("Foundation Work", [
-        ["Excavation Length", "excavationLength"],
-        ["Excavation Width", "excavationWidth"],
-        ["Excavation Depth", "excavationDepth"],
-        ["Matting Dimensions", "foundationMatting"],
-        ["Mortar Ratio", "foundationMortar"],
-      ])}
-      {group("Tie Beam", [
-        ["Size", "tieBeamSize"],
-        ["Number of Bars", "tieBeamBars"],
-        ["Bars Used", "tieBeamBarSize"],
-        ["Stirrup Bars", "tieBeamStirrups"],
-        ["Spacing", "tieBeamSpacing"],
-        ["Mortar Ratio", "tieBeamMortar"],
-      ])}
-      {group("Column Work", [
-        ["Size", "columnSize"],
-        ["Number of Bars", "columnBars"],
-        ["Bars Used", "columnBarSize"],
-        ["Stirrup Bars", "columnStirrups"],
-        ["Spacing", "columnSpacing"],
-        ["Mortar Ratio", "columnMortar"],
-      ])}
-      {group("Slab Details", [
-        ["Matting Steel Bars", "slabMattingBars"],
-        ["Beam Bars", "slabBeamBars"],
-        ["Number of Bars", "slabBeamBarCount"],
-        ["Spacing", "slabSpacing"],
-        ["Mortar Ratio", "slabMortar"],
-      ])}
-      {group("Parapet Wall", [
-        ["Height", "parapetHeight"],
-        ["Mortar Ratio", "parapetMortar"],
-      ])}
+      <p style={{ fontSize: "13px", color: "#6b7280", marginTop: 0 }}>
+        Grey text inside a box is only an example. Anything you leave blank is left out of the
+        agreement entirely - no construction method, thickness or ratio is ever assumed. Each
+        category prints as its own block and is never split across two pages.
+      </p>
 
-      {group("Plaster Work", [
-        ["Plaster Ratio", "plasterRatio"],
-      ])}
+      <div style={{ marginBottom: "20px" }}>
+        <label style={{ ...labelStyle, color: "#2a8c80" }}>General Specification Clauses</label>
+        <ClauseList
+          value={formData.generalSpecClauses || []}
+          onChange={(next) => setFormData((prev) => ({ ...prev, generalSpecClauses: next }))}
+          suggestions={SPEC_SUGGESTED_CLAUSES}
+          addLabel="Add General Clause"
+          placeholder="e.g. All RCC work will be of mixture 1:2:4."
+        />
+      </div>
 
-      {group("Below Tie Beam (Brick Work)", [
-        ["Wall Thickness", "belowTieBeamWallThickness"],
-        ["Mortar Ratio", "belowTieBeamMortar"],
-      ])}
+      {SPEC_SECTIONS.map((section) => {
+        const enabled = isEnabled(section.key);
+        return (
+          <div key={section.key} style={cardStyle}>
+            <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: enabled ? "12px" : "10px" }}>
+              <input type="checkbox" checked={enabled} onChange={() => toggleSpec(section.key)} />
+              <label style={{ ...labelStyle, color: "#111827", fontSize: "14px", marginBottom: 0 }}>
+                {section.title}
+              </label>
+            </div>
 
-      {group("Above Tie Beam (Brick Work)", [
-        ["Outer Wall Thickness", "outerWallThickness"],
-        ["Inner Wall Thickness", "innerWallThickness"],
-        ["Mortar Ratio", "aboveTieBeamMortar"],
-      ])}
+            {enabled && (
+              <>
+                {section.fields?.length > 0 && <div style={grid2}>{section.fields.map(renderField)}</div>}
+                {(section.groups || []).map((group) => (
+                  <div key={group.key} style={{ marginTop: "14px" }}>
+                    <div style={groupTitleStyle}>{group.title}</div>
+                    <div style={grid2}>{group.fields.map(renderField)}</div>
+                  </div>
+                ))}
+                <div style={{ height: "10px" }} />
+              </>
+            )}
+          </div>
+        );
+      })}
 
-      {group("Mumty", [
-        ["Mumty Notes", "mumtyNotes"],
-      ])}
-
-      {group("RCC Circular Septic Tank", [
-        ["Tank Notes", "septicTankNotes"],
-      ])}
-
-      <div style={{ marginTop: "24px" }}>
-        <label style={{ ...labelStyle, color: "#2a8c80" }}>
-          Add Custom Specification Section
-        </label>
+      <div style={{ marginTop: "20px" }}>
+        <label style={{ ...labelStyle, color: "#2a8c80" }}>Add Custom Specification Section</label>
 
         <div style={{ display: "flex", gap: "10px", marginTop: "8px" }}>
           <input
@@ -161,9 +195,8 @@ function Specifications({ formData, setFormData }) {
             value={customSpecTitle}
             onChange={(e) => setCustomSpecTitle(e.target.value)}
             placeholder="e.g. Rain Water Harvesting"
-            style={{ flex: 1, padding: "10px" }}
+            style={{ ...inputStyle, flex: 1 }}
           />
-
           <button
             type="button"
             onClick={addCustomSpec}
@@ -180,35 +213,35 @@ function Specifications({ formData, setFormData }) {
           </button>
         </div>
 
-        {(formData.customSpecifications || []).map((item) => (
-          <div key={item.id} style={{ marginTop: "16px" }}>
-            <div>
-              <input
-                type="checkbox"
-                checked={formData.customSpecificationChecks?.[item.id] ?? true}
-                onChange={() => toggleCustomSpec(item.id)}
-              /> {item.title}
-            </div>
+        {(formData.customSpecifications || []).map((item) => {
+          const enabled = formData.customSpecificationChecks?.[item.id] ?? true;
+          return (
+            <div key={item.id} style={{ ...cardStyle, marginTop: "14px", padding: "12px 16px" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <input type="checkbox" checked={enabled} onChange={() => toggleCustomSpec(item.id)} />
+                <span style={{ fontSize: "14px", fontWeight: 600 }}>{item.title}</span>
+                <button
+                  type="button"
+                  onClick={() => removeCustomSpec(item.id)}
+                  style={{ marginLeft: "auto", border: "none", background: "none", color: "#dc2626", cursor: "pointer" }}
+                >
+                  ✕
+                </button>
+              </div>
 
-            {(formData.customSpecificationChecks?.[item.id] ?? true) && (
-              <textarea
-                name={`customSpecNote_${item.id}`}
-                value={formData[`customSpecNote_${item.id}`] || ""}
-                onChange={handleChange}
-                placeholder={`Notes for ${item.title}`}
-                rows={3}
-                style={{
-                  width: "100%",
-                  padding: "10px",
-                  borderRadius: "6px",
-                  border: "1px solid #d1d5db",
-                  marginTop: "8px",
-                  resize: "vertical",
-                }}
-              />
-            )}
-          </div>
-        ))}
+              {enabled && (
+                <textarea
+                  name={`customSpecNote_${item.id}`}
+                  value={formData[`customSpecNote_${item.id}`] || ""}
+                  onChange={handleChange}
+                  placeholder={`Details for ${item.title}`}
+                  rows={3}
+                  style={{ ...inputStyle, resize: "vertical", margin: "8px 0" }}
+                />
+              )}
+            </div>
+          );
+        })}
       </div>
     </div>
   );

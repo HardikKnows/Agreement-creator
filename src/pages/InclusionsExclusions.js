@@ -1,85 +1,63 @@
 // src/pages/InclusionsExclusions.js
-// Page 9: clauses as checkboxes; only checked ones render in the PDF.
-// Plus unlimited custom inclusions/exclusions.
+// Clauses as checkboxes; only checked ones render in the PDF. The wording of a
+// predefined clause is editable so any product, pressure rating or standard it
+// mentions is the builder's own statement, not a value baked into the app.
 import { EXCLUSIONS, INCLUSIONS } from "../Services/defaults";
-import { btnStyle, dangerBtnStyle, inputStyle } from "../components/fields";
+import { ClauseList, EditableChecklist } from "../components/ClauseList";
 
 function InclusionsExclusions({ formData, setFormData }) {
-  // Stored as { [key]: true }. Default = checked when undefined (matches sample).
-  const isChecked = (bucket, key) => {
-    const map = formData[bucket] || {};
-    return map[key] === undefined ? true : map[key];
-  };
-
-  const toggle = (bucket, key) => {
-    const map = formData[bucket] || {};
-    setFormData({
-      ...formData,
-      [bucket]: { ...map, [key]: !isChecked(bucket, key) },
+  const toggle = (bucket, key) =>
+    setFormData((prev) => {
+      const map = prev[bucket] || {};
+      return { ...prev, [bucket]: { ...map, [key]: !(map[key] === undefined ? true : map[key]) } };
     });
-  };
 
-  const renderList = (bucket, items) => (
-    <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-      {items.map((item) => (
-        <label key={item.key} style={{ display: "flex", gap: "8px", fontSize: "14px", alignItems: "flex-start" }}>
-          <input
-            type="checkbox"
-            checked={isChecked(bucket, item.key)}
-            onChange={() => toggle(bucket, item.key)}
-            style={{ marginTop: "3px" }}
-          />
-          <span>{item.label}</span>
-        </label>
-      ))}
-    </div>
-  );
+  const setClauseText = (path, text) =>
+    setFormData((prev) => ({ ...prev, clauseText: { ...(prev.clauseText || {}), [path]: text } }));
 
-  // ---- Custom entries (unlimited) ----
-  const customRenderer = (customKey, addLabel) => {
-    const custom = formData[customKey] || [];
-    const add = () => setFormData({ ...formData, [customKey]: [...custom, ""] });
-    const updateItem = (i, value) => {
-      const next = [...custom];
-      next[i] = value;
-      setFormData({ ...formData, [customKey]: next });
-    };
-    const remove = (i) =>
-      setFormData({ ...formData, [customKey]: custom.filter((_, idx) => idx !== i) });
-
-    return (
-      <div style={{ marginTop: "12px" }}>
-        {custom.map((text, i) => (
-          <div key={i} style={{ display: "flex", gap: "6px", marginBottom: "8px" }}>
-            <input
-              style={inputStyle}
-              value={text}
-              placeholder="Custom entry..."
-              onChange={(e) => updateItem(i, e.target.value)}
-            />
-            <button type="button" onClick={() => remove(i)} style={{ ...dangerBtnStyle, padding: "4px 8px" }}>
-              ✕
-            </button>
-          </div>
-        ))}
-        <button type="button" onClick={add} style={btnStyle}>
-          + {addLabel}
-        </button>
-      </div>
-    );
-  };
+  const setCustom = (customKey, next) =>
+    setFormData((prev) => ({ ...prev, [customKey]: next }));
 
   return (
-    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "24px" }}>
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: "24px" }}>
       <div>
         <h3 style={{ margin: "0 0 10px", fontSize: "15px", color: "#dc2626" }}>Exclusions</h3>
-        {renderList("exclusions", EXCLUSIONS)}
-        {customRenderer("exclusionsCustom", "Add Exclusion")}
+        <EditableChecklist
+          items={EXCLUSIONS}
+          bucket="exclusions"
+          checks={formData.exclusions || {}}
+          texts={formData.clauseText || {}}
+          onToggle={(key) => toggle("exclusions", key)}
+          onTextChange={setClauseText}
+        />
+        <div style={{ marginTop: "12px" }}>
+          <ClauseList
+            value={formData.exclusionsCustom || []}
+            onChange={(next) => setCustom("exclusionsCustom", next)}
+            addLabel="Add Exclusion"
+            placeholder="Custom exclusion..."
+          />
+        </div>
       </div>
+
       <div>
         <h3 style={{ margin: "0 0 10px", fontSize: "15px", color: "#2a8c80" }}>Inclusions</h3>
-        {renderList("inclusions", INCLUSIONS)}
-        {customRenderer("inclusionsCustom", "Add Inclusion")}
+        <EditableChecklist
+          items={INCLUSIONS}
+          bucket="inclusions"
+          checks={formData.inclusions || {}}
+          texts={formData.clauseText || {}}
+          onToggle={(key) => toggle("inclusions", key)}
+          onTextChange={setClauseText}
+        />
+        <div style={{ marginTop: "12px" }}>
+          <ClauseList
+            value={formData.inclusionsCustom || []}
+            onChange={(next) => setCustom("inclusionsCustom", next)}
+            addLabel="Add Inclusion"
+            placeholder="Custom inclusion..."
+          />
+        </div>
       </div>
     </div>
   );

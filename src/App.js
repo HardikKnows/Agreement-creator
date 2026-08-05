@@ -8,7 +8,7 @@ import InclusionsExclusions from "./pages/InclusionsExclusions";
 import ConsentSection from "./pages/Consents";
 import { PaymentTable, Milestones } from "./pages/Payment";
 import FloorPlan from "./pages/FloorPlan";
-import { CLIENT_CONSENT, CONTRACTOR_CONSENT, CONTRACTOR_CONSENT_INTRO } from "./Services/defaults";
+import { BRAND, CLIENT_CONSENT, CONTRACTOR_CONSENT, CONTRACTOR_CONSENT_INTRO } from "./Services/defaults";
 import { generateAgreementPdf, downloadPdf } from "./Services/pdfGenerator";
 
 function App() {
@@ -23,7 +23,8 @@ function App() {
     try {
       const bytes = await generateAgreementPdf(formData);
       const name = `${formData.firstName || "Client"}-${formData.lastName || ""}`.replace(/\s+/g, "");
-      downloadPdf(bytes, `BrickMason-Agreement-${name || "Client"}.pdf`);
+      const brandSlug = BRAND.name.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
+      downloadPdf(bytes, `${brandSlug}-Agreement-${name || "Client"}.pdf`);
     } catch (e) {
       console.error(e);
       setError(e.message || "Something went wrong while generating the PDF.");
@@ -39,7 +40,7 @@ function App() {
       {/* Top bar */}
       <header
         style={{
-          background: "#0f1b2b",
+          background: BRAND.colors.ink,
           color: "#fff",
           padding: "16px 24px",
           display: "flex",
@@ -48,8 +49,8 @@ function App() {
         }}
       >
         <div>
-          <div style={{ fontSize: "18px", fontWeight: 700 }}>BrickMason Agreement Generator</div>
-          <div style={{ fontSize: "12px", color: "#9ca3af" }}>BUILDING YOUR CITY, ONE AT A TIME</div>
+          <div style={{ fontSize: "18px", fontWeight: 700 }}>{BRAND.name} — Agreement Generator</div>
+          <div style={{ fontSize: "12px", color: "#9ca3af" }}>{BRAND.tagline}</div>
         </div>
         <button
           onClick={() => setShowDebug((s) => !s)}
@@ -85,6 +86,7 @@ function App() {
             {...shared}
             checksKey="clientConsentChecks"
             customKey="clientConsentCustom"
+            bucket="clientConsent"
             items={CLIENT_CONSENT}
             addLabel="Add Client Consent"
           />
@@ -95,6 +97,7 @@ function App() {
             {...shared}
             checksKey="contractorConsentChecks"
             customKey="contractorConsentCustom"
+            bucket="contractorConsent"
             items={CONTRACTOR_CONSENT}
             intro={CONTRACTOR_CONSENT_INTRO}
             addLabel="Add Contractor Clause"
@@ -109,7 +112,7 @@ function App() {
           <Milestones {...shared} />
         </Card>
 
-        <Card title="Floor Plan Upload" step={10}>
+        <Card title="Drawings & Attachments" step={10}>
           <FloorPlan {...shared} />
         </Card>
 
